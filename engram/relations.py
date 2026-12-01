@@ -24,8 +24,14 @@ Memories saved before this existed have no source and are treated as
 "not recorded", never guessed.
 
 Like lineage, Engram never creates these links itself. The agent decides;
-Engram keeps them sound (no missing memories, no circular evidence), never
-rewrites them when evidence is corrected, and points out what needs review.
+Engram keeps them sound (no circular evidence), never rewrites them when
+evidence is corrected, and points out what needs review.
+
+When evidence is deleted with ``engram forget``, the link from a surviving
+memory is kept as a marker (``forgotten``: the ID and when, never the text), so
+the memory does not silently turn into an unsupported claim; ``engram check``
+and ``engram why`` say its evidence was deleted until the marker is dismissed
+with ``engram link <id> based_on <forgotten id> --undo``.
 
 Links live in ``<chateau>/relations.json``, separate from ``lineage.json`` so
 older Engram versions keep reading the lineage ledger unchanged.
@@ -37,6 +43,7 @@ import json
 from pathlib import Path
 from typing import Optional
 
+from engram.chateau import Drawer
 from engram.lineage import (
     Lineage,
     LineageError,
@@ -72,6 +79,8 @@ def validate_relations(links: list[dict], known_ids: Optional[set] = None) -> No
             raise LineageError(f"memory {frm} cannot rest on itself")
         if known_ids is not None:
             for mid in (frm, to):
+                if link.get("forgotten") and mid == to:
+                    continue  # the evidence was deleted on purpose; the marker stays
                 if mid not in known_ids:
                     raise LineageError(f"relation refers to unknown memory {mid}")
         edges.setdefault(frm, set()).add(to)
@@ -92,27 +101,41 @@ class Relations:
     def __init__(self, chateau_path: Path) -> None:
         self.dir = Path(chateau_path).expanduser()
         self.path = self.dir / RELATIONS_FILE
-        self._cache: Optional[tuple[float, list[dict]]] = None
+        self._cache: Optional[tuple[tuple, list[dict]]] = None
+        self._index_cache: Optional[tuple[list[dict], tuple[dict, dict]]] = None
 
     def links(self) -> list[dict]:
         """All evidence links, oldest first."""
         try:
-            mtime = self.path.stat().st_mtime
+            st = self.path.stat()
         except FileNotFoundError:
             return []
-        if self._cache and self._cache[0] == mtime:
+        stamp = (st.st_mtime_ns, st.st_size, st.st_ino)  # a rewrite by another process changes at least one
+        if self._cache and self._cache[0] == stamp:
             return self._cache[1]
         links = list(json.loads(self.path.read_text()).get("links", []))
-        self._cache = (mtime, links)
+        self._cache = (stamp, links)
         return links
+
+    def _index(self) -> tuple[dict, dict]:
+        links = self.links()
+        if self._index_cache and self._index_cache[0] is links:
+            return self._index_cache[1]
+        by_from: dict[str, list] = {}
+        by_to: dict[str, list] = {}
+        for lk in links:
+            by_from.setdefault(lk["from"], []).append(lk)
+            by_to.setdefault(lk["to"], []).append(lk)
+        self._index_cache = (links, (by_from, by_to))
+        return by_from, by_to
 
     def evidence(self, memory_id: str) -> list[dict]:
         """Links from *memory_id* to what it rests on."""
-        return [lk for lk in self.links() if lk["from"] == memory_id]
+        return list(self._index()[0].get(memory_id, ()))
 
     def dependents(self, memory_id: str) -> list[dict]:
         """Links from memories that rest on *memory_id*."""
-        return [lk for lk in self.links() if lk["to"] == memory_id]
+        return list(self._index()[1].get(memory_id, ()))
 
     def _write(self, links: list[dict]) -> None:
         _write_atomic(self.path, {"format": "engram-relations", "version": FORMAT_VERSION, "links": links})
@@ -141,13 +164,26 @@ class Relations:
             return True
 
     def forget(self, memory_id: str) -> int:
-        """Drop every evidence link that mentions *memory_id* (the memory was deleted). Returns how many."""
+        """Handle the deletion of *memory_id*. Returns how many links changed.
+
+        Links *from* it go (it no longer rests on anything). Links *to* it stay
+        as markers on the memories that rested on it: ``forgotten`` plus the
+        time, with the reason cleared so nothing of the deleted memory is kept.
+        """
         with _locked_dir(self.dir, RELATIONS_FILE):
             links = self.links()
-            kept = [lk for lk in links if memory_id not in (lk["from"], lk["to"])]
-            if len(kept) != len(links):
+            kept, changed = [], 0
+            for lk in links:
+                if lk["from"] == memory_id:
+                    changed += 1
+                elif lk["to"] == memory_id:
+                    kept.append({**lk, "forgotten": True, "forgotten_at": _now(), "reason": ""})
+                    changed += 1
+                else:
+                    kept.append(lk)
+            if changed:
                 self._write(kept)
-            return len(links) - len(kept)
+            return changed
 
     def replace_all(self, links: list[dict]) -> None:
         """Write *links* as the whole ledger (used by import, after validation)."""
@@ -165,7 +201,16 @@ def link_memories(chateau, memory_id: str, kind: str, target_id: str, reason: st
     """Record "*memory_id* <kind> *target_id*" (IDs or unique prefixes), or remove it with *undo*."""
     if kind not in LINK_KINDS:
         raise LineageError(f"unknown relationship {kind!r}; use one of: {', '.join(LINK_KINDS)}")
-    a, b = _resolve(chateau, memory_id), _resolve(chateau, target_id)
+    a = _resolve(chateau, memory_id)
+    if undo and kind in EVIDENCE_KINDS and len(target_id) >= 8:  # dismiss a marker for deleted evidence
+        rel = Relations(chateau.path)
+        gone = [lk for lk in rel.evidence(a.id) if lk["kind"] == kind and lk.get("forgotten")
+                and lk["to"].startswith(target_id) and chateau.find_drawer(lk["to"]) is None]
+        if len(gone) == 1:
+            return {"memory": _summary(a), "relation": kind,
+                    "target": {"id": gone[0]["to"], "text": "(forgotten)"},
+                    "removed": rel.remove(kind, a.id, gone[0]["to"])}
+    b = _resolve(chateau, target_id)
     if a.id == b.id:
         raise LineageError("a memory cannot be linked to itself")
     out = {"memory": _summary(a), "relation": kind, "target": _summary(b)}
@@ -231,8 +276,8 @@ def claim_type(drawer, evidence_links: list[dict]) -> str:
     return "supported" if evidence_links else "direct"
 
 
-def _brief(chateau, lineage: Lineage, memory_id: str, chars: int = 300) -> dict:
-    drawer = chateau.find_drawer(memory_id)
+def _brief(chateau, lineage: Lineage, memory_id: str, chars: int = 300, find=None) -> dict:
+    drawer = (find or chateau.find_drawer)(memory_id)
     if drawer is None:
         return {"id": memory_id, "missing": True}
     info = lineage.status(memory_id)
@@ -255,6 +300,8 @@ def _evidence_tree(chateau, lineage, rel, memory_id, depth, seen) -> list[dict]:
         seen.add(lk["to"])
         item = {"relation": lk["kind"], "reason": lk.get("reason") or None, "linked_at": lk["at"],
                 **_brief(chateau, lineage, lk["to"])}
+        if item.get("missing") and lk.get("forgotten"):
+            item["forgotten"], item["forgotten_at"] = True, lk.get("forgotten_at")
         if depth > 1 and not item.get("missing"):
             deeper = _evidence_tree(chateau, lineage, rel, lk["to"], depth - 1, seen)
             if deeper:
@@ -267,7 +314,9 @@ def _concerns(memory: dict, evidence: list[dict], claim: str, prefix: str = "") 
     notes = []
     for ev in evidence:
         sid = ev["id"][:8]
-        if ev.get("missing"):
+        if ev.get("forgotten"):
+            notes.append(f"{prefix}evidence {sid} was deleted; check whether this still holds without it")
+        elif ev.get("missing"):
             notes.append(f"{prefix}evidence {sid} no longer exists")
         elif ev["status"] == "superseded":
             notes.append(f"{prefix}evidence {sid} was corrected (current version: {ev['current_id'][:8]}); "
@@ -349,40 +398,67 @@ def check(chateau) -> dict:
     * ``broken_links``: links to memories that no longer exist.
     """
     lineage, rel = Lineage(chateau.path), Relations(chateau.path)
-    exists: dict[str, bool] = {}
+    # One directory listing instead of a search of the whole château per memory.
+    files = {p.stem: p for p in chateau.path.glob("*/*/*/*.json")}
+    loaded: dict[str, object] = {}
+
+    def find(mid: str):
+        if mid not in loaded:
+            try:
+                loaded[mid] = Drawer.from_dict(json.loads(files[mid].read_text())) if mid in files else None
+            except (OSError, ValueError, TypeError, KeyError):
+                loaded[mid] = None
+        return loaded[mid]
 
     def present(mid: str) -> bool:
-        if mid not in exists:
-            exists[mid] = chateau.find_drawer(mid) is not None
-        return exists[mid]
+        return find(mid) is not None
+
+    def brief(mid: str) -> dict:
+        return _brief(chateau, lineage, mid, find=find)
 
     report: dict[str, list] = {"stale_support": [], "unsupported_inferences": [],
                                "unresolved_conflicts": [], "broken_links": []}
     for lk in rel.links():
         missing = [m for m in (lk["from"], lk["to"]) if not present(m)]
         if missing:
-            report["broken_links"].append({**lk, "missing": missing})
+            report["broken_links"].append({**lk, "missing": missing, "forgotten": bool(lk.get("forgotten"))})
             continue
         if lineage.status(lk["from"])["status"] == "superseded":
             continue  # history: the old position keeps the evidence it had
         ev = lineage.status(lk["to"])
         if ev["status"] in ("superseded", "disputed"):
             report["stale_support"].append({
-                "memory": _brief(chateau, lineage, lk["from"]), "relation": lk["kind"],
-                "evidence": _brief(chateau, lineage, lk["to"]), "problem": ev["status"]})
+                "memory": brief(lk["from"]), "relation": lk["kind"],
+                "evidence": brief(lk["to"]), "problem": ev["status"]})
+    # A conclusion resting on a conclusion whose own evidence went stale is stale too.
+    flagged = {item["memory"]["id"] for item in report["stale_support"]}
+    reasons = {mid: [mid] for mid in flagged}
+    queue = list(flagged)
+    while queue:
+        mid = queue.pop(0)
+        for lk in rel.dependents(mid):
+            up = lk["from"]
+            if up in reasons or not present(up) or lineage.status(up)["status"] == "superseded":
+                continue
+            reasons[up] = [up] + reasons[mid]
+            queue.append(up)
+            report["stale_support"].append({
+                "memory": brief(up), "relation": lk["kind"],
+                "evidence": brief(mid), "problem": "upstream",
+                "through": reasons[mid]})
     for lk in lineage.links():
         if any(not present(m) for m in (lk["old"], lk["new"])):
             report["broken_links"].append({**lk, "missing": [m for m in (lk["old"], lk["new"]) if not present(m)]})
         elif lk["kind"] == "disputes" and all(lineage.status(m)["status"] != "superseded"
                                               for m in (lk["old"], lk["new"])):
             report["unresolved_conflicts"].append({
-                "a": _brief(chateau, lineage, lk["old"]), "b": _brief(chateau, lineage, lk["new"]),
+                "a": brief(lk["old"]), "b": brief(lk["new"]),
                 "reason": lk.get("reason") or None, "since": lk["at"]})
     with_evidence = {lk["from"] for lk in rel.links()}
     for drawer in chateau.iter_drawers():
         if drawer.source == "inference" and drawer.id not in with_evidence \
                 and lineage.status(drawer.id)["status"] != "superseded":
-            report["unsupported_inferences"].append(_brief(chateau, lineage, drawer.id))
+            report["unsupported_inferences"].append(brief(drawer.id))
     report["ok"] = not any(report[k] for k in ("stale_support", "unsupported_inferences",
                                                "unresolved_conflicts", "broken_links"))
     return report
