@@ -315,7 +315,7 @@ async function checkHealth() {
   const btn = $("health");
   try {
     const report = await api.tool("engram_check");
-    const n = ["stale_support", "unsupported_inferences", "unresolved_conflicts", "broken_links"]
+    const n = ["stale_support", "unsupported_inferences", "unresolved_conflicts", "broken_links", "needs_recheck"]
       .reduce((sum, k) => sum + (report[k] || []).length, 0);
     state.health = report;
     btn.className = "btn " + (n ? "attn" : "ok");
@@ -716,12 +716,14 @@ function showHealth() {
       ...head("Health", r.ok ? "Memory is consistent" : "Worth a look",
         r.ok ? "No conclusions rest on outdated evidence, and no conflicts are open." : "Nothing here was changed. These are places where memory may mislead until someone decides."),
       group("Conclusions on outdated evidence", "Still current, but something they rest on was corrected or disputed.", r.stale_support,
-        (x) => [card(x.memory), h("div", { class: "trail" }, card(x.evidence, { label: x.problem === "superseded" ? "evidence was corrected" : "evidence is disputed" }))]),
+        (x) => [card(x.memory), h("div", { class: "trail" }, card(x.evidence, { label: x.problem === "superseded" ? "evidence was corrected" : x.problem === "upstream" ? "rests on changed evidence" : "evidence is disputed" }))]),
       group("Open conflicts", "Two memories disagree and neither has been marked as the outdated one.", r.unresolved_conflicts,
         (x) => [card(x.a, { reason: x.reason }), card(x.b)]),
       group("Inferences with no evidence", "Recorded as a conclusion, with nothing recorded to support it.", r.unsupported_inferences, (x) => card(x)),
       group("Links to missing memories", "A correction or evidence link points at a memory that no longer exists.", r.broken_links,
-        (x) => h("div", { class: "concern", text: `${x.kind}: ${(x.missing || []).join(", ")}` })));
+        (x) => h("div", { class: "concern", text: x.forgotten ? `${x.kind}: evidence ${(x.missing || []).join(", ")} was deleted` : `${x.kind}: ${(x.missing || []).join(", ")}` })),
+      group("Claims not checked for a long time", "Last checked against their source long ago. Nothing says they are wrong; they are due a look.", r.needs_recheck,
+        (x) => [card(x.memory, { label: `checked ${x.checked} (${x.days} days ago)` })]));
   });
 }
 

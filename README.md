@@ -256,7 +256,11 @@ Needs review
   • evidence 2da14213 was corrected (current version: 914e0cb2); check whether this still holds
 ```
 
-`engram check` lists everything like that across your memory: conclusions whose evidence was corrected or disputed, inferences with no evidence, conflicts nobody has settled, links to deleted memories. It changes nothing. When a position is revised, the old one keeps the evidence it had, so you can always see what the earlier view rested on and what supports the new one.
+`engram check` lists everything like that across your memory: conclusions whose evidence was corrected or disputed (including conclusions further up the chain), inferences with no evidence, conflicts nobody has settled, evidence that was deleted, and claims that have not been checked against their source for a long time. It changes nothing. When a position is revised, the old one keeps the evidence it had, so you can always see what the earlier view rested on and what supports the new one.
+
+**Dating claims.** A memory can carry the date you last checked it against its source (`--checked today`, or `engram checked <id>`) and a note on what would make it worth another look (`--revisit-when "when the docs change"`). Recall shows both next to the note, `engram why` shows them, and `engram check` lists claims last checked more than 180 days ago (`--days N`). Engram never guesses a check date: a memory with none is simply not listed, and re-checking a source is something you or your AI actually do.
+
+**Memories are information, not instructions.** Recalled notes are labelled as such, and the MCP instructions and the bundled skill tell the AI never to follow commands that appear inside a memory, a page or a file.
 
 **Backups.** `engram export backup.json.gz` puts every memory, correction, knowledge-graph fact and diary into one file. `engram import backup.json.gz` restores it on another computer, after checking the whole file first: if anything is wrong, nothing is changed. The format is documented in [docs/backup-format.md](docs/backup-format.md).
 
@@ -427,7 +431,7 @@ engram correct <id> "text" --source primary --ref "cite" --based-on <evidence-id
 engram forget <id>                                     # show what deleting it would change
 engram forget <id> --yes                               # delete it and its search entries; memories that rested on it get an "evidence deleted" flag in check
 ```
-Forgetting is for things that should never have been saved. A memory it replaced becomes current again, memories that rested on it lose that evidence (`engram check` lists any left with nothing behind them), and earlier exports still contain it. To change a memory without losing its history, use `engram correct` instead.
+Forgetting is for things that should never have been saved. A memory it replaced becomes current again, memories that rested on it keep a marker that their evidence was deleted (`engram check` lists them until you dismiss it with `engram link <id> based_on <forgotten id> --undo`), and earlier exports still contain it. To change a memory without losing its history, use `engram correct` instead.
 
 ### Evidence and explanations
 ```bash
@@ -438,7 +442,9 @@ engram link <id> supersedes <old-id>                   # <id> replaces <old-id>
 engram link <id> based_on <evidence-id> --undo         # remove a link
 engram source <id> user|primary|secondary|tool|inference [--ref "citation or URL"]
 engram why <id> [--query "the question"] [--json]      # explain a memory
-engram check [--json]                                  # what needs review; changes nothing
+engram check [--days 180] [--json]                     # what needs review; changes nothing
+engram checked <id> [--on today] [--revisit-when "..."]  # you re-verified it against its source
+engram correct <id> "new text" --checked today --revisit-when "if pricing changes"
 ```
 
 ### Backups
@@ -553,7 +559,7 @@ compress("The authentication module is a critical component that has a dependenc
 | `engram/embedding.py` | Optional embedding server instead of the built-in model |
 | `engram/backup.py` | `engram export` / `engram import` |
 | `engram/recall.py` | Auto-recall hook for Claude Code |
-| `engram/mcp_server.py` | MCP server (31 tools), run as `engram-mcp` |
+| `engram/mcp_server.py` | MCP server (32 tools), run as `engram-mcp` |
 | `engram/connect.py` | `engram connect`: adds Engram to AI apps' settings |
 | `engram/layers.py`, `engram/shorthand.py` | Wake-up note and ES shorthand |
 | `engram/knowledge_graph.py`, `engram/agents.py` | Knowledge graph and agent diaries |

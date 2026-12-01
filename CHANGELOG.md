@@ -1,5 +1,39 @@
 # Changelog
 
+## 1.12.0
+
+**Claims can say when they were checked and when to look again.** A memory can
+now carry `checked` (the date you last verified it against its source) and
+`revisit_when` (what should make it worth another look). Set them when saving
+or correcting (`--checked`, `--revisit-when`; `checked` and `revisit_when` on
+the MCP tools) or later with `engram checked <id>` (new MCP tool
+`engram_checked`). Recall shows them beside the note, `engram why` shows them,
+and `engram check` lists claims last checked more than 180 days ago
+(`--days N`). A correction does not inherit them: its content is new. Memories
+with no check date are never listed; Engram does not guess one.
+
+**Memories are treated as information, not instructions.** The recall note, the
+MCP server instructions and the bundled skill now say so explicitly.
+
+**Deleted evidence leaves a marker.** `engram forget` used to remove the link
+from a conclusion to its deleted evidence, so the conclusion quietly turned into
+an unsupported claim and `engram check` said everything was fine. Now the link
+stays as a marker (the ID and when, never any text of the deleted memory);
+`engram check` lists it as "Evidence deleted" and `engram why` adds a concern.
+Dismiss it with `engram link <id> based_on <forgotten id> --undo`. Markers
+survive export and import.
+
+**`engram check` follows corrected evidence up the chain.** If A rests on B and
+B rests on C, correcting C already flagged B; now A is flagged too
+(`problem: "upstream"`, with `through` naming the memories in between).
+
+**Faster `check`.** On a 1,200-memory château with 600 evidence links and 200
+corrections it went from 1.6 s to 0.1 s with identical output: it lists the
+château once instead of searching it for every memory, and `status` /
+`evidence` / `dependents` use lookup tables instead of scanning every link. The
+link files are also re-read whenever another process rewrites them (the cache
+used to compare only the modification time).
+
 ## 1.11.0
 
 **`engram ui` now shows your real memory.** The page used to be a separate notes

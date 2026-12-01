@@ -85,11 +85,13 @@ class Drawer:
     # Where it came from: user, primary, secondary, tool or inference (see relations.py).
     source: str = ""
     source_ref: str = ""   # citation, URL or document the memory was taken from
+    checked: str = ""      # YYYY-MM-DD the claim was last checked against its source
+    revisit_when: str = ""  # what would make it worth looking at again ("when v2 ships")
 
     # ------------------------------------------------------------------
     def to_dict(self) -> dict:
         d = asdict(self)
-        for key in ("source", "source_ref"):  # unset: keep the file as older versions wrote it
+        for key in ("source", "source_ref", "checked", "revisit_when"):  # unset: keep the file as older versions wrote it
             if not d[key]:
                 del d[key]
         return d

@@ -492,14 +492,19 @@ def cmd_correct(
     source_ref: str = typer.Option("", "--ref", help="Citation or URL for the correction."),
     based_on: Optional[list[str]] = typer.Option(None, "--based-on", help="ID of a memory that supports "
                                                  "the correction (repeatable)."),
+    checked: str = typer.Option("", "--checked", help="Date you checked the correction against its "
+                                "source: YYYY-MM-DD or 'today'."),
+    revisit_when: str = typer.Option("", "--revisit-when", help="What would make it worth looking at "
+                                     "again, e.g. 'if the vendor changes pricing'."),
 ):
     """Save a correction that replaces an outdated memory (the old one is kept as history)."""
     from engram.lineage import correct_memory
-    from engram.relations import attach_evidence, check_source, resolve_evidence
+    from engram.relations import attach_evidence, check_source, parse_checked, resolve_evidence
     palace = _palace()
     evidence = _lineage_call(resolve_evidence, palace, based_on)
     out = _lineage_call(correct_memory, palace, _backend(), memory_id, content, reason=reason, by="cli",
-                        source=_lineage_call(check_source, source), source_ref=source_ref)
+                        source=_lineage_call(check_source, source), source_ref=source_ref,
+                        checked=_lineage_call(parse_checked, checked), revisit_when=revisit_when)
     if evidence:
         attach_evidence(palace, out["new"]["id"], evidence, by="cli")
     if out["created"]:
@@ -628,6 +633,22 @@ def cmd_link(
         console.print(f"[green]✓[/green] {verb}: {a} {relation} {b}.")
 
 
+@app.command("checked")
+def cmd_checked(
+    memory_id: str = typer.Argument(..., help="ID (or first 8+ characters) of a memory."),
+    on: str = typer.Option("today", "--on", help="Date you checked it: YYYY-MM-DD or 'today'."),
+    revisit_when: Optional[str] = typer.Option(None, "--revisit-when", help="What would make it worth "
+                                               "looking at again (\"\" clears it)."),
+):
+    """Record that you checked a memory against its source (only after you really did)."""
+    from engram.relations import mark_checked
+    out = _lineage_call(mark_checked, _palace(), memory_id, on, revisit_when)
+    again = f"; revisit when {out['revisit_when']}" if out["revisit_when"] else ""
+    console.print(f"[green]✓[/green] {short_id(out['memory']['id'])}: checked {out['checked']}{again}."
+                  if out["changed"] else f"Already recorded as checked {out['checked']}; nothing changed.",
+                  highlight=False)
+
+
 @app.command("source")
 def cmd_source(
     memory_id: str = typer.Argument(..., help="ID (or first 8+ characters) of a memory."),
@@ -693,6 +714,10 @@ def cmd_why(
                   f"{_status_text(m)}", highlight=False)
     console.print(f"  {escape(m['text'][:400])}", highlight=False)
     console.print(f"  [dim]Source:[/dim] {escape(_source_text(m))}.  [dim]Type:[/dim] {claim}.", highlight=False)
+    if m.get("checked"):
+        console.print(f"  [dim]Last checked against its source:[/dim] {m['checked']}", highlight=False)
+    if m.get("revisit_when"):
+        console.print(f"  [dim]Revisit when:[/dim] {escape(m['revisit_when'])}", highlight=False)
     if out.get("relevance"):
         r = out["relevance"]
         if r.get("rank"):
@@ -731,12 +756,15 @@ def cmd_why(
 
 
 @app.command("check")
-def cmd_check(as_json: bool = typer.Option(False, "--json", help="Print the report as JSON.")):
-    """Find conclusions whose evidence changed, unsupported inferences, open conflicts and broken links."""
+def cmd_check(
+    as_json: bool = typer.Option(False, "--json", help="Print the report as JSON."),
+    days: int = typer.Option(180, "--days", min=1, help="List claims last checked more than this many days ago."),
+):
+    """Find conclusions whose evidence changed, unsupported inferences, open conflicts, broken links and old checks."""
     from rich.markup import escape
 
     from engram.relations import check
-    report = check(_palace())
+    report = check(_palace(), recheck_days=days)
     if as_json:
         print(json.dumps(report, indent=2, ensure_ascii=False))
         return
@@ -753,6 +781,12 @@ def cmd_check(as_json: bool = typer.Option(False, "--json", help="Print the repo
     for m in report["unsupported_inferences"]:
         console.print(f"[yellow]No evidence[/yellow]  {short_id(m['id'])} is an inference with nothing linked "
                       "as evidence.", highlight=False)
+        console.print(f"  [dim]{escape(m['text'][:120])}[/dim]", highlight=False)
+    for item in report["needs_recheck"]:
+        m = item["memory"]
+        again = f" Revisit when: {m['revisit_when']}." if m.get("revisit_when") else ""
+        console.print(f"[yellow]Not rechecked[/yellow]  {short_id(m['id'])} was last checked "
+                      f"{item['days']} days ago ({item['checked']}).{escape(again)}", highlight=False)
         console.print(f"  [dim]{escape(m['text'][:120])}[/dim]", highlight=False)
     for c in report["unresolved_conflicts"]:
         console.print(f"[yellow]Undecided[/yellow]  {short_id(c['a']['id'])} and {short_id(c['b']['id'])} "

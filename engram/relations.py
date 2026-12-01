@@ -40,6 +40,7 @@ older Engram versions keep reading the lineage ledger unchanged.
 from __future__ import annotations
 
 import json
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -58,6 +59,7 @@ RELATIONS_FILE = "relations.json"
 FORMAT_VERSION = 1
 EVIDENCE_KINDS = ("based_on", "derived_from")
 LINK_KINDS = EVIDENCE_KINDS + ("contradicts", "supersedes", "updates")
+RECHECK_DAYS = 180  # `check` lists claims last checked longer ago than this
 SOURCE_KINDS = ("user", "primary", "secondary", "tool", "inference")
 SOURCE_LABELS = {
     "user": "told by the user",
@@ -269,6 +271,45 @@ def set_source(chateau, memory_id: str, kind: str, ref: str = "") -> dict:
     return {"memory": _summary(drawer), "source": kind, "source_ref": drawer.source_ref, "changed": changed}
 
 
+def parse_checked(value: str) -> str:
+    """A check date as ``YYYY-MM-DD``: ``today``, or a date that is not in the future."""
+    value = (value or "").strip()
+    if not value:
+        return ""
+    if value.lower() == "today":
+        return datetime.now(timezone.utc).date().isoformat()
+    try:
+        day = date.fromisoformat(value)
+    except ValueError:
+        raise LineageError(f"{value!r} is not a date; use YYYY-MM-DD or 'today'") from None
+    if day > datetime.now(timezone.utc).date():
+        raise LineageError(f"{value} is in the future; a claim cannot have been checked yet")
+    return day.isoformat()
+
+
+def days_since(day: str) -> Optional[int]:
+    """Whole days since a ``YYYY-MM-DD`` date, or None if it is not one."""
+    try:
+        return (datetime.now(timezone.utc).date() - date.fromisoformat(day)).days
+    except (TypeError, ValueError):
+        return None
+
+
+def mark_checked(chateau, memory_id: str, on: str = "today", revisit_when: Optional[str] = None) -> dict:
+    """Record that a memory was checked against its source on *on*, and optionally what should reopen it.
+
+    *revisit_when* ``None`` keeps what was there; text replaces it; ``""`` clears it.
+    """
+    drawer = _resolve(chateau, memory_id)
+    checked = parse_checked(on or "today")
+    revisit = drawer.revisit_when if revisit_when is None else revisit_when.strip()
+    changed = (drawer.checked, drawer.revisit_when) != (checked, revisit)
+    drawer.checked, drawer.revisit_when = checked, revisit
+    if changed:
+        chateau.save_drawer(drawer)
+    return {"memory": _summary(drawer), "checked": checked, "revisit_when": revisit or None, "changed": changed}
+
+
 def claim_type(drawer, evidence_links: list[dict]) -> str:
     """'inference', 'supported' (a conclusion resting on evidence) or 'direct' (recorded as given)."""
     if drawer.source == "inference" or any(lk["kind"] == "derived_from" for lk in evidence_links):
@@ -285,6 +326,10 @@ def _brief(chateau, lineage: Lineage, memory_id: str, chars: int = 300, find=Non
            "timestamp": drawer.timestamp, "source": drawer.source or None, "status": info["status"]}
     if drawer.source_ref:
         out["source_ref"] = drawer.source_ref
+    if drawer.checked:
+        out["checked"] = drawer.checked
+    if drawer.revisit_when:
+        out["revisit_when"] = drawer.revisit_when
     if info["current_id"] != drawer.id:
         out["current_id"] = info["current_id"]
     if info["disputed_with"]:
@@ -332,6 +377,9 @@ def _concerns(memory: dict, evidence: list[dict], claim: str, prefix: str = "") 
             notes.append(f"this memory is outdated; the current version is {memory['current_id'][:8]}")
         for other in memory.get("disputed_with", []):
             notes.append(f"conflicts with {other[:8]}, undecided")
+        age = days_since(memory.get("checked"))
+        if age is not None and age > RECHECK_DAYS and memory["status"] != "superseded":
+            notes.append(f"last checked against its source {age} days ago ({memory['checked']})")
     return notes
 
 
@@ -387,7 +435,7 @@ def relevance(searcher, memory_id: str, query: str, n: int = 50) -> dict:
     return {"query": query, "rank": None, "note": f"not among the top {n} results for this query"}
 
 
-def check(chateau) -> dict:
+def check(chateau, recheck_days: int = RECHECK_DAYS) -> dict:
     """Maintenance report: what needs a person's (or agent's) attention. Changes nothing.
 
     * ``stale_support``: current memories resting on evidence that has since
@@ -396,6 +444,9 @@ def check(chateau) -> dict:
     * ``unresolved_conflicts``: pairs marked as contradicting where both are
       still current.
     * ``broken_links``: links to memories that no longer exist.
+    * ``needs_recheck``: current memories last checked against their source
+      more than *recheck_days* ago. Memories with no check date are not listed:
+      Engram never guesses one.
     """
     lineage, rel = Lineage(chateau.path), Relations(chateau.path)
     # One directory listing instead of a search of the whole château per memory.
@@ -417,7 +468,7 @@ def check(chateau) -> dict:
         return _brief(chateau, lineage, mid, find=find)
 
     report: dict[str, list] = {"stale_support": [], "unsupported_inferences": [],
-                               "unresolved_conflicts": [], "broken_links": []}
+                               "unresolved_conflicts": [], "broken_links": [], "needs_recheck": []}
     for lk in rel.links():
         missing = [m for m in (lk["from"], lk["to"]) if not present(m)]
         if missing:
@@ -456,9 +507,14 @@ def check(chateau) -> dict:
                 "reason": lk.get("reason") or None, "since": lk["at"]})
     with_evidence = {lk["from"] for lk in rel.links()}
     for drawer in chateau.iter_drawers():
-        if drawer.source == "inference" and drawer.id not in with_evidence \
-                and lineage.status(drawer.id)["status"] != "superseded":
+        if lineage.status(drawer.id)["status"] == "superseded":
+            continue
+        if drawer.source == "inference" and drawer.id not in with_evidence:
             report["unsupported_inferences"].append(brief(drawer.id))
-    report["ok"] = not any(report[k] for k in ("stale_support", "unsupported_inferences",
-                                               "unresolved_conflicts", "broken_links"))
+        age = days_since(drawer.checked)
+        if age is not None and age > recheck_days:
+            report["needs_recheck"].append({"memory": brief(drawer.id), "checked": drawer.checked, "days": age})
+    report["needs_recheck"].sort(key=lambda item: -item["days"])
+    report["ok"] = not any(report[k] for k in ("stale_support", "unsupported_inferences", "unresolved_conflicts",
+                                               "broken_links", "needs_recheck"))
     return report

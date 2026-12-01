@@ -408,10 +408,12 @@ def supersede_memory(chateau, old_id: str, new_id: str, reason: str = "", by: st
 
 
 def correct_memory(chateau, backend, old_id: str, content: str, reason: str = "", by: str = "",
-                   source: str = "", source_ref: str = "") -> dict:
+                   source: str = "", source_ref: str = "", checked: str = "", revisit_when: str = "") -> dict:
     """Save *content* as a new memory that replaces *old_id*, in the same wing/room/hall.
 
-    The correction keeps the old memory's source unless *source* is given.
+    The correction keeps the old memory's source unless *source* is given. It
+    does not inherit ``checked`` or ``revisit_when``: the content changed, so
+    those say nothing about it until the caller sets them.
     Evidence links are not copied: the old version keeps the evidence it had,
     and the agent links the new version to whatever supports it now.
 
@@ -435,7 +437,8 @@ def correct_memory(chateau, backend, old_id: str, content: str, reason: str = ""
         raise LineageError(f"{old.id} was already replaced by {info['superseded_by']}; "
                            "correct that one instead")
     new = Drawer(content=content, wing=old.wing, room=old.room, hall=old.hall, tags=list(old.tags),
-                 source=source or old.source, source_ref=source_ref or ("" if source else old.source_ref))
+                 source=source or old.source, source_ref=source_ref or ("" if source else old.source_ref),
+                 checked=checked, revisit_when=revisit_when.strip())
     chateau.save_drawer(new)
     try:
         index_drawer(backend, new.id, new.content, {
