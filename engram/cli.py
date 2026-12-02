@@ -477,6 +477,52 @@ def _lineage_call(fn, *args, **kwargs):
         raise typer.Exit(1)
 
 
+@app.command("add")
+def cmd_add(
+    content: str = typer.Argument(..., help="The memory to save."),
+    wing: str = typer.Option("default", "--wing", "-w", help="Wing to store it in."),
+    room: str = typer.Option("general", "--room", "-r", help="Room to store it in."),
+    hall: str = typer.Option("facts", "--hall", help="facts, events, discoveries, preferences or advice."),
+    pinned: bool = typer.Option(False, "--pin", help="Pin it (always included in context)."),
+    supersedes: Optional[str] = typer.Option(None, "--supersedes", help="ID of a memory this one replaces."),
+    reason: str = typer.Option("", "--reason", help="Why it replaces it (with --supersedes)."),
+    source: str = typer.Option("", "--source", help="user, primary, secondary, tool or inference."),
+    source_ref: str = typer.Option("", "--ref", help="Citation or URL it came from."),
+    based_on: Optional[list[str]] = typer.Option(None, "--based-on", help="ID of a memory that is evidence "
+                                                 "for this one (repeatable)."),
+    as_json: bool = typer.Option(False, "--json", help="Print the result as JSON."),
+):
+    """Save a memory, and list stored memories that make a competing claim (nothing is linked)."""
+    from rich.markup import escape
+
+    from engram.lineage import add_memory
+    out = _lineage_call(add_memory, _palace(), _backend(), content, wing=wing, room=room, hall=hall,
+                        pinned=pinned, supersedes=supersedes, reason=reason, source=source,
+                        source_ref=source_ref, based_on=based_on, by="cli")
+    if as_json:
+        print(json.dumps(out, indent=2, default=str))
+        return
+    new = short_id(out["id"])
+    console.print(f"[green]✓[/green] Saved {new} in {escape(wing)}/{escape(room)}."
+                  + (f" It replaces {short_id(out['supersedes']['old'])}." if out.get("supersedes") else ""))
+    conflicts = out["possible_conflicts"]
+    if not conflicts:
+        return
+    console.print(f"\n[yellow]{_n(len(conflicts), 'possible conflict')}[/yellow] with stored memories. "
+                  "Nothing is linked; you decide.")
+    commands = {"correct": "engram supersede {old} {new}", "dispute": "engram link {new} contradicts {old}",
+                "unrelated": "nothing to do"}
+    for c in conflicts:
+        old = short_id(c["id"])
+        console.print(f"  [bold]{old}[/bold] {escape(c['kind'].replace('_', ' '))}: {escape(c['why'])}",
+                      highlight=False)
+        console.print(f"    stored: {escape(c['existing_claim'])}", highlight=False)
+        for action in ("correct", "dispute", "unrelated"):
+            mark = "→" if action == c["suggested_action"] else " "
+            label = f"{action} (suggested)" if mark == "→" else action
+            console.print(f"    {mark} {label:<21} {commands[action].format(old=old, new=new)}", highlight=False)
+
+
 @app.command("correct")
 def cmd_correct(
     memory_id: str = typer.Argument(..., help="ID (or the first 8+ characters) of the outdated memory."),

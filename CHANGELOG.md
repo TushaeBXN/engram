@@ -13,6 +13,26 @@ field with `status`, `usable_as_current_fact`, `claim`, `source`, `warnings`
 and, where relevant, `current_id` or `disputed_with`. A memory with no
 recorded source is not flagged.
 
+**Conflicts are caught when a memory is saved.** Before, a contradiction was
+known only if someone marked it. `engram_add_memory` now returns
+`possible_conflicts`: current memories in the same wing that are close in
+meaning *and* make a competing claim about the same subject (a different
+value for the same subject and predicate, a stated change such as "from
+SQLite to PostgreSQL", opposite polarity, or a newer date for the same fact).
+Each comes with its `kind`, both sentences, the two `values`, a `why`, a
+`suggested_action` (`correct`, `dispute` or `unrelated`) and the call for
+each choice. The checks are deterministic word rules in
+`engram/contradiction.py`: no model, no network. Similarity only picks the
+candidates and never makes a conflict on its own, and nothing is linked
+until the agent or the user decides. It shares one search with
+`possible_updates`, which is unchanged. The review also runs when the memory
+is saved with `supersedes` (the replaced memory is left out).
+
+**`engram add`** saves one memory from the command line (wing, room, hall,
+`--pin`, `--supersedes`, `--source`, `--ref`, `--based-on`, `--json`) and
+prints the possible conflicts with the command for each choice. MCP and CLI
+now save through one function, `engram.lineage.add_memory`.
+
 **Nothing built ahead of time repeats a corrected fact.** The wake-up facts
 (L1) and room summaries (L2) were only rebuilt by hand, so after a
 correction they kept serving the old fact. They now rebuild themselves when

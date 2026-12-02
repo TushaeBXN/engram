@@ -122,7 +122,11 @@ TOOLS: list[dict] = [
         "name": "engram_add_memory",
         "description": ("Store a new memory drawer in the château. The result lists "
                         "'possible_updates': existing memories this one may replace. If it "
-                        "does, call engram_supersede (or pass 'supersedes' here)."),
+                        "does, call engram_supersede (or pass 'supersedes' here). It also lists "
+                        "'possible_conflicts': existing memories that make a competing claim "
+                        "(different value, opposite polarity, newer date), each with a "
+                        "suggested_action (correct, dispute or unrelated) and the call for each. "
+                        "Nothing is linked until you decide."),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -536,36 +540,10 @@ class EngramMCPServer:
     def _tool_engram_add_memory(self, content, wing="default", room="general", hall="facts", pinned=False,
                                 supersedes=None, reason="", source="", source_ref="", based_on=None,
                                 derived_from=None):
-        from engram.chateau import Drawer
-        from engram.indexing import index_drawer
-        from engram.lineage import possible_updates, supersede_memory
-        from engram.relations import attach_evidence, check_source, resolve_evidence
-        # Check everything that could be refused before saving anything.
-        if supersedes:
-            self.palace.find_drawer(supersedes) or self._missing(supersedes)
-        evidence = resolve_evidence(self.palace, based_on, derived_from)
-        drawer = Drawer(content=content, wing=wing, room=room, hall=hall, pinned=pinned,
-                        source=check_source(source), source_ref=source_ref)
-        self.palace.save_drawer(drawer)
-        index_drawer(self.backend, drawer.id, drawer.content, {
-            "wing": wing, "room": room, "hall": hall,
-            "timestamp": drawer.timestamp, "pinned": pinned,
-        })
-        result = drawer.to_dict()
-        if supersedes:
-            try:
-                result["supersedes"] = supersede_memory(self.palace, supersedes, drawer.id,
-                                                        reason=reason, by="mcp")["link"]
-            except Exception:  # all or nothing: drop the new memory again
-                from engram.indexing import unindex_drawer
-                unindex_drawer(self.backend, drawer.id)
-                self.palace.delete_drawer(wing, room, hall, drawer.id)
-                raise
-        else:
-            result["possible_updates"] = possible_updates(self.backend, self.palace, drawer)
-        if evidence:
-            result["evidence"] = attach_evidence(self.palace, drawer.id, evidence, by="mcp")
-        return result
+        from engram.lineage import add_memory
+        return add_memory(self.palace, self.backend, content, wing=wing, room=room, hall=hall, pinned=pinned,
+                          supersedes=supersedes, reason=reason, source=source, source_ref=source_ref,
+                          based_on=based_on, derived_from=derived_from, by="mcp")
 
     @staticmethod
     def _missing(memory_id):
