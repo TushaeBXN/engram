@@ -24,6 +24,12 @@ Rules that keep the history sound:
 * Recording the same link twice is a no-op (safe to retry).
 * Each change is one atomic file replace, made under a lock: either the whole
   link is recorded or nothing is.
+* A dispute follows a correction: when a disputed memory is replaced, its
+  replacement inherits the open dispute until someone resolves it.
+* History is never removed to change it. Undoing a correction, removing a
+  dispute, deleting a memory or changing a source appends an event to
+  ``<chateau>/lineage_events.jsonl`` (who, when, why); deleting the middle
+  of a chain A -> B -> C links A to C instead of making A current again.
 """
 
 from __future__ import annotations
@@ -42,6 +48,7 @@ except ImportError:  # pragma: no cover
     fcntl = None
 
 LINEAGE_FILE = "lineage.json"
+EVENTS_FILE = "lineage_events.jsonl"
 FORMAT_VERSION = 1
 _THREAD_LOCK = threading.Lock()
 
@@ -67,6 +74,58 @@ def _write_atomic(path: Path, data: dict) -> None:
         fh.flush()
         os.fsync(fh.fileno())
     os.replace(tmp, path)
+
+
+def _append_event(directory: Path, event: dict) -> None:
+    """Append one event line; the caller holds the lineage lock."""
+    with open(Path(directory) / EVENTS_FILE, "a") as fh:
+        fh.write(json.dumps({"at": _now(), **event}) + "\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
+def record_event(directory: Path, kind: str, ids: list[str], **fields) -> dict:
+    """Append an event about memories *ids* to the château's event log, under the lineage lock."""
+    event = {"kind": kind, "ids": list(ids), **{k: v for k, v in fields.items() if v not in (None, "")}}
+    with _locked_dir(Path(directory), LINEAGE_FILE):
+        _append_event(directory, event)
+    return event
+
+
+def events(directory: Path, memory_id: Optional[str] = None) -> list[dict]:
+    """Logged events, oldest first; only those about *memory_id* when given. Unreadable lines are skipped."""
+    try:
+        lines = (Path(directory) / EVENTS_FILE).read_text().splitlines()
+    except FileNotFoundError:
+        return []
+    out = []
+    for line in lines:
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue  # a line cut short by a crash
+        if memory_id is None or memory_id in event.get("ids", []):
+            out.append(event)
+    return out
+
+
+def merge_events(directory: Path, incoming: list[dict]) -> int:
+    """Append events from a backup that the log does not already hold; returns how many.
+
+    Each keeps its own ``at``, so a restored log reads in the order things happened.
+    """
+    def key(event: dict) -> str:
+        return json.dumps(event, sort_keys=True)
+
+    with _locked_dir(Path(directory), LINEAGE_FILE):
+        have = {key(e) for e in events(directory)}
+        added = 0
+        for event in incoming:
+            if key(event) not in have:
+                _append_event(directory, event)
+                have.add(key(event))
+                added += 1
+    return added
 
 
 class LineageError(ValueError):
@@ -154,8 +213,9 @@ class Lineage:
         links = self.links()
         replaced = self._replaced_by(links)
         link = replaced.get(memory_id)
-        disputed = sorted({lk["new"] if lk["old"] == memory_id else lk["old"] for lk in links
-                           if lk["kind"] == "disputes" and memory_id in (lk["old"], lk["new"])})
+        # A conflict with a memory that has since been replaced is over: either the replacement
+        # inherited it (see supersede) or replacing the other side was how it was resolved.
+        disputed = sorted({other for other in self._dispute_partners(memory_id, links) if other not in replaced})
         status = "superseded" if link else ("disputed" if disputed else "current")
         return {
             "status": status,
@@ -166,6 +226,11 @@ class Lineage:
             "supersedes": [lk["old"] for lk in links if lk["kind"] == "supersedes" and lk["new"] == memory_id],
             "disputed_with": disputed,
         }
+
+    @staticmethod
+    def _dispute_partners(memory_id: str, links: list[dict]) -> list[str]:
+        return [lk["new"] if lk["old"] == memory_id else lk["old"] for lk in links
+                if lk["kind"] == "disputes" and memory_id in (lk["old"], lk["new"])]
 
     def _head(self, memory_id: str, replaced: dict[str, dict]) -> str:
         node, seen = memory_id, {memory_id}
@@ -231,6 +296,15 @@ class Lineage:
             link = {"kind": "supersedes", "old": old_id, "new": new_id, "at": _now(),
                     "reason": reason, "by": by}
             links.append(link)
+            # The replacement inherits the old memory's open disputes. Replacing one side with
+            # the other (old disputes new) is how a dispute is settled, so that one ends here.
+            for other in self._dispute_partners(old_id, links):
+                if other == new_id or other in replaced:
+                    continue
+                if not any(lk["kind"] == "disputes" and {lk["old"], lk["new"]} == {new_id, other} for lk in links):
+                    links.append({"kind": "disputes", "old": new_id, "new": other, "at": link["at"],
+                                  "reason": f"carried over from {short_id(old_id)}, which it replaced",
+                                  "by": by})
             validate_links(links)
             self._write(links)
             return link, True
@@ -249,23 +323,44 @@ class Lineage:
             self._write(links)
             return link, True
 
-    def forget(self, memory_id: str) -> int:
-        """Drop every link that mentions *memory_id* (the memory was deleted). Returns how many."""
+    def forget(self, memory_id: str, by: str = "") -> int:
+        """Drop every link that mentions *memory_id* (the memory was deleted). Returns how many.
+
+        The chain around it is kept whole: if it replaced A and was replaced
+        by C, A is now replaced by C (A stays outdated). Only when it was the
+        newest version do the memories it replaced become current again. The
+        deletion is logged either way.
+        """
         with self._locked():
             links = self.links()
             kept = [lk for lk in links if memory_id not in (lk["old"], lk["new"])]
-            if len(kept) != len(links):
-                self._write(kept)
-            return len(links) - len(kept)
+            dropped = len(links) - len(kept)
+            if not dropped:
+                return 0
+            successor = next((lk for lk in links if lk["kind"] == "supersedes" and lk["old"] == memory_id), None)
+            predecessors = [lk for lk in links if lk["kind"] == "supersedes" and lk["new"] == memory_id]
+            if successor is not None:
+                for lk in predecessors:
+                    kept.append({**lk, "new": successor["new"], "spliced": memory_id})
+            validate_links(kept)
+            self._write(kept)
+            _append_event(self.dir, {"kind": "forgotten", "ids": [memory_id] + [lk["old"] for lk in predecessors],
+                                     **({"now_replaced_by": successor["new"]} if successor and predecessors else {}),
+                                     **({"current_again": [lk["old"] for lk in predecessors]}
+                                        if predecessors and successor is None else {}),
+                                     **({"by": by} if by else {})})
+            return dropped
 
-    def undispute(self, a: str, b: str) -> bool:
-        """Remove the conflict mark between *a* and *b*. Returns False if there was none."""
+    def undispute(self, a: str, b: str, reason: str = "", by: str = "") -> bool:
+        """Remove the conflict mark between *a* and *b*, logging who and why. Returns False if there was none."""
         with self._locked():
             links = self.links()
             kept = [lk for lk in links if not (lk["kind"] == "disputes" and {lk["old"], lk["new"]} == {a, b})]
             if len(kept) == len(links):
                 return False
             self._write(kept)
+            _append_event(self.dir, {"kind": "undisputed", "ids": [a, b],
+                                     **({"reason": reason} if reason else {}), **({"by": by} if by else {})})
             return True
 
     def earlier_versions(self, memory_id: str) -> list[dict]:
@@ -281,17 +376,26 @@ class Lineage:
                     frontier.append(lk["old"])
         return out
 
-    def restore(self, old_id: str) -> bool:
-        """Undo the replacement of *old_id*, making it current again.
+    def restore(self, old_id: str, reason: str = "", by: str = "") -> bool:
+        """Undo the replacement of *old_id*. Returns False if it was not replaced.
 
-        Returns False if it was not replaced. The replacement itself is kept.
+        The replacement is kept, so two versions are now current and say
+        different things: they are marked as disputed until someone decides
+        (supersede one with the other). The undo is logged with its reason.
         """
         with self._locked():
             links = self.links()
-            kept = [lk for lk in links if not (lk["kind"] == "supersedes" and lk["old"] == old_id)]
-            if len(kept) == len(links):
+            undone = next((lk for lk in links if lk["kind"] == "supersedes" and lk["old"] == old_id), None)
+            if undone is None:
                 return False
+            kept = [lk for lk in links if lk is not undone]
+            if undone["new"] not in self._dispute_partners(old_id, kept):
+                kept.append({"kind": "disputes", "old": old_id, "new": undone["new"], "at": _now(),
+                             "reason": "correction undone" + (f": {reason}" if reason else ""), "by": by})
             self._write(kept)
+            _append_event(self.dir, {"kind": "restored", "ids": [old_id, undone["new"]],
+                                     "undone": {k: undone.get(k) for k in ("at", "reason", "by")},
+                                     **({"reason": reason} if reason else {}), **({"by": by} if by else {})})
             return True
 
     def replace_all(self, links: list[dict]) -> None:
@@ -444,7 +548,8 @@ def memory_history(chateau, memory_id: str) -> dict:
         steps.append({**link,
                       "old_text": old.text().strip()[:300] if old else None,
                       "new_text": new.text().strip()[:300] if new else None})
-    return {"memory": _summary(drawer), **lineage.status(drawer.id), "history": steps}
+    return {"memory": _summary(drawer), **lineage.status(drawer.id), "history": steps,
+            "events": events(chateau.path, drawer.id)}
 
 
 def possible_updates(backend, chateau, drawer, n: int = 3, min_score: float = 0.35) -> list[dict]:

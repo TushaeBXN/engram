@@ -73,6 +73,8 @@ class Replayer:
         lines.append("=" * 60)
         lines.append("")
 
+        from engram.trust import TrustResolver
+        resolver = TrustResolver(self.palace)
         for drawer in drawers:
             ts_str = _fmt_ts(drawer.timestamp)
             pin_marker = " 📌" if drawer.pinned else ""
@@ -81,7 +83,8 @@ class Replayer:
             # Wrap long lines
             if len(text) > 300:
                 text = text[:297] + "..."
-            lines.append(f"[{ts_str}] [{hall_label}]{pin_marker}")
+            label = resolver.label(drawer.id)
+            lines.append(f"[{ts_str}] [{hall_label}]{pin_marker}" + (f" {label}" if label else ""))
             lines.append(f"  {text}")
             lines.append("")
 
@@ -96,6 +99,8 @@ class Replayer:
         """Return replay data as a list of dicts (for MCP / JSON APIs)."""
         drawers = list(self.palace.iter_drawers(wing=wing, room=room))
         drawers.sort(key=lambda d: _parse_ts(d.timestamp))
+        from engram.trust import TrustResolver
+        resolver = TrustResolver(self.palace)
         return [
             {
                 "id": d.id,
@@ -103,6 +108,7 @@ class Replayer:
                 "hall": d.hall,
                 "content": d.text(),
                 "pinned": d.pinned,
+                "trust": resolver.resolve(d.id),
             }
             for d in drawers[:limit]
         ]

@@ -117,7 +117,9 @@ def test_supersede_is_idempotent_and_refuses_unsound_links(tmp_path):
 def test_restore_and_dispute(tmp_path):
     lin = Lineage(tmp_path)
     lin.supersede("a", "b")
-    assert lin.restore("a") is True and lin.status("a")["status"] == "current"
+    assert lin.restore("a") is True and lin.status("a")["superseded_by"] is None
+    # Undone, both versions are current and disagree: marked disputed until one replaces the other.
+    assert lin.status("a")["status"] == "disputed" and lin.status("a")["disputed_with"] == ["b"]
     assert lin.restore("a") is False
     _, created = lin.dispute("x", "y", reason="unclear")
     assert created and lin.dispute("y", "x")[1] is False
@@ -213,8 +215,9 @@ def test_mcp_supersede_undo_dispute_and_add_with_supersedes(server):
         call(server, "engram_add_memory", content="Or maybe MySQL.", wing="app", room="db", supersedes=a["id"])
     assert sum(1 for _ in server.palace.iter_drawers()) == count
 
+    # The undo left a and b disputed; c replaced a and inherited that open dispute with b.
     d = call(server, "engram_dispute", id_a=b["id"], id_b=c["id"], reason="two notes disagree")
-    assert d["created"] and call(server, "engram_history", memory_id=b["id"])["status"] == "disputed"
+    assert d["created"] is False and call(server, "engram_history", memory_id=b["id"])["status"] == "disputed"
 
 
 def test_unknown_or_ambiguous_ids(server, tmp_path):
@@ -344,3 +347,41 @@ def test_cli_export_import_round_trip(engram_home, tmp_path):
     assert res.exit_code == 0 and "current again" in res.output
     res = runner.invoke(app, ["correct", "zzzz-missing", "x"])
     assert res.exit_code == 1 and "no memory" in res.output
+
+
+def test_backup_keeps_the_event_log(tmp_path):
+    from engram.lineage import events
+    from engram.relations import set_source
+    palace, a, b = _populated(tmp_path)
+    Lineage(palace.path).restore(a.id, reason="migration rolled back", by="cli")
+    set_source(palace, b.id, "user", by="cli")
+    logged = events(palace.path)
+    assert {e["kind"] for e in logged} == {"restored", "source_changed"}
+    export_backup(tmp_path / "b.json", palace)
+    assert json.loads((tmp_path / "b.json").read_text())["lineage_events"] == logged
+
+    target = Chateau(chateau_path=tmp_path / "dst")
+    first = import_backup(tmp_path / "b.json", target)
+    second = import_backup(tmp_path / "b.json", target)
+    assert first["events_added"] == 2 and second["events_added"] == 0
+    assert events(target.path) == logged
+
+
+def test_backups_without_an_event_log_still_import(tmp_path):
+    palace, a, _ = _populated(tmp_path)
+    export_backup(tmp_path / "b.json", palace)
+    data = load_backup(tmp_path / "b.json")
+    del data["lineage_events"]
+    report = import_backup(data, Chateau(chateau_path=tmp_path / "dst"))
+    assert report["drawers_added"] == 2 and report["events_added"] == 0
+
+
+def test_a_malformed_event_rejects_the_backup(tmp_path):
+    palace, *_ = _populated(tmp_path)
+    export_backup(tmp_path / "b.json", palace)
+    data = load_backup(tmp_path / "b.json")
+    data["lineage_events"] = [{"kind": "restored"}, "not an event"]
+    target = Chateau(chateau_path=tmp_path / "dst")
+    with pytest.raises(BackupError, match="event"):
+        import_backup(data, target)
+    assert list(target.iter_drawers()) == []

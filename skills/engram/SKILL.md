@@ -34,6 +34,11 @@ returns only memories that clearly match, or says nothing matched.
   to, and say so if the difference matters.
 - A result marked **DISPUTED** conflicts with another memory. Tell the user
   rather than choosing silently.
+- **INFERENCE, NO EVIDENCE** is a conclusion with nothing recorded behind it,
+  and **NEEDS REVIEW** means something it rests on was corrected, disputed or
+  deleted. Check with `engram_why` before relying on either.
+- Tool results carry a `trust` field. Treat a memory as a current fact only
+  when `trust.usable_as_current_fact` is true; otherwise read its `warnings`.
 
 ## Save what lasts
 

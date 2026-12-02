@@ -100,7 +100,7 @@ def test_add_search_get_delete_round_trip(server):
     assert fetched["id"] == added["id"]
 
     assert call(server, "engram_delete_drawer", wing="work", room="auth",
-                hall="events", drawer_id=added["id"]) == {"deleted": True}
+                hall="events", drawer_id=added["id"])["deleted"] is True
     assert call(server, "engram_get_drawer", drawer_id=added["id"]) is None
     assert all(r["id"] != added["id"] for r in call(server, "engram_search", query="OAuth2"))
 

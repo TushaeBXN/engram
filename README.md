@@ -222,9 +222,35 @@ $ engram search "which database does the app use"
   2  file-05aa607a  [outdated → c6e0b7b4] Decision: the app stores everything in SQLite because…
 ```
 
-`engram history file-05aa607a` shows the whole story: what it said, what replaced it, when, and why. Nothing is ever silently deleted. Old evidence stays searchable, and a mistaken correction can be undone with `engram supersede <id> --undo`.
+`engram history file-05aa607a` shows the whole story: what it said, what replaced it, when, and why. Nothing is ever silently deleted. Old evidence stays searchable, and a mistaken correction can be undone with `engram supersede <id> --undo`. Undoing doesn't make the conflict vanish: the two memories are marked as disputed until someone decides, and the undo, like a removed dispute, a changed source or a deletion, is written to a log that `engram history` shows.
 
 Engram never decides by itself that one note contradicts another. Deciding what is true is the job of whoever is using it. When Claude saves a memory, Engram points out existing memories it might update, and Claude decides.
+
+### Every memory arrives with its status
+
+Whatever reads memory (search, recall, fetching one memory by ID, room context, the wake-up note, replay), the memory comes with what Engram knows about how far to trust it. Text surfaces get a label:
+
+```text
+[Engram memory: notes from earlier sessions that may be relevant. … Labels: DISPUTED is an open conflict; do not state it as fact.]
+- DISPUTED (conflicts with ed093bff) (shop/infra · 2026-12-02) The checkout service uses Redis for session storage. [id 67b3d378-c07e]
+```
+
+The labels are `OUTDATED (replaced by …)`, `DISPUTED (conflicts with …)`, `INFERENCE, NO EVIDENCE` (an AI's conclusion with nothing recorded behind it) and `NEEDS REVIEW (evidence changed)` (something it rests on, at any depth, was corrected, disputed or deleted). MCP results carry the same thing as a `trust` field:
+
+```json
+"trust": {
+  "status": "disputed",
+  "usable_as_current_fact": false,
+  "claim": "direct",
+  "source": null,
+  "warnings": ["Disputed: conflicts with ed093bff, not yet resolved. Do not state it as fact."],
+  "disputed_with": ["ed093bff-…"]
+}
+```
+
+`usable_as_current_fact` is true only for a memory that is current, not an unsupported inference, and has no changed evidence underneath. A memory with no recorded source is *not* flagged: most memories predate sources, and warning on all of them would teach agents to ignore warnings. Notes built ahead of time (the wake-up facts and room summaries) are rebuilt by themselves when a correction, dispute or evidence link changes, so they never repeat a fact that has since been corrected; the wake-up facts leave out anything that isn't usable as a current fact.
+
+Engram reports what was recorded. It doesn't check whether a memory is true, and it doesn't notice on its own that two memories disagree: that still takes someone marking the conflict.
 
 ### Why does it say that?
 
@@ -256,9 +282,9 @@ Needs review
   • evidence 2da14213 was corrected (current version: 914e0cb2); check whether this still holds
 ```
 
-`engram check` lists everything like that across your memory: conclusions whose evidence was corrected or disputed, inferences with no evidence, conflicts nobody has settled, links to deleted memories. It changes nothing. When a position is revised, the old one keeps the evidence it had, so you can always see what the earlier view rested on and what supports the new one.
+`engram check` lists everything like that across your memory: conclusions whose evidence was corrected or disputed (however many links down), inferences with no evidence (including conclusions that rest only on such inferences), conflicts nobody has settled, links to deleted memories, knowledge-graph facts with two current values, and inferences relabelled as a record with no reference saying why. It changes nothing. When a position is revised, the old one keeps the evidence it had, so you can always see what the earlier view rested on and what supports the new one.
 
-**Backups.** `engram export backup.json.gz` puts every memory, correction, knowledge-graph fact and diary into one file. `engram import backup.json.gz` restores it on another computer, after checking the whole file first: if anything is wrong, nothing is changed. The format is documented in [docs/backup-format.md](docs/backup-format.md).
+**Backups.** `engram export backup.json.gz` puts every memory, correction, logged change, knowledge-graph fact and diary into one file. `engram import backup.json.gz` restores it on another computer, after checking the whole file first: if anything is wrong, nothing is changed. The format is documented in [docs/backup-format.md](docs/backup-format.md).
 
 ---
 
@@ -417,7 +443,7 @@ engram graph [--wing W] [--output file.png]   # needs: pip install "engram-chate
 ```bash
 engram correct <id> "new text" [--reason "why"]  # save a correction that replaces <id>
 engram supersede <old-id> <new-id> [--reason R]  # mark an existing memory as replacing another
-engram supersede <old-id> --undo                 # make <old-id> current again
+engram supersede <old-id> --undo [--reason R]    # undo a correction (the two are then marked as disputed)
 engram history <id>                              # status and full replacement history
 engram correct <id> "text" --source primary --ref "cite" --based-on <evidence-id>
 ```
@@ -427,7 +453,7 @@ engram correct <id> "text" --source primary --ref "cite" --based-on <evidence-id
 engram forget <id>                                     # show what deleting it would change
 engram forget <id> --yes                               # delete it, its search entries and every link to it
 ```
-Forgetting is for things that should never have been saved. A memory it replaced becomes current again, memories that rested on it lose that evidence (`engram check` lists any left with nothing behind them), and earlier exports still contain it. To change a memory without losing its history, use `engram correct` instead.
+Forgetting is for things that should never have been saved. A memory it replaced becomes current again, unless it was itself replaced: then the older memory is linked to the newer one and stays outdated, memories that rested on it lose that evidence (`engram check` lists any left with nothing behind them), and earlier exports still contain it. To change a memory without losing its history, use `engram correct` instead.
 
 ### Evidence and explanations
 ```bash
@@ -524,6 +550,8 @@ compress("The authentication module is a critical component that has a dependenc
 | L1 | Key facts, in shorthand | up to 120 tokens (`l1_budget_tokens`) | Always |
 | L2 | The current topic's memories | On demand | When the topic comes up |
 | L3 | Full search | On demand | When asked |
+
+L1 holds only facts usable as current facts, and L1 and L2 are rebuilt by themselves after a correction, dispute or evidence change.
 
 ### Web UI
 

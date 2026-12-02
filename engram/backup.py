@@ -6,7 +6,8 @@ name ends in ``.gz``) holding:
 * every drawer, exactly as stored (IDs, timestamps, tags, pinned state and
   any fields this version does not know about),
 * wing and room descriptions, closets (short summaries) and tunnels,
-* the lineage ledger (what replaced what, when and why),
+* the lineage ledger (what replaced what, when and why) and its event log
+  (corrections undone, disputes removed, sources changed, memories deleted),
 * the evidence ledger (which memories rest on which),
 * provenance records,
 * the knowledge graph (every triple, with its validity dates),
@@ -36,7 +37,7 @@ from typing import Optional
 
 from engram.chateau import RESERVED_DIRS, Chateau, Drawer, InvalidNameError, validate_name
 from engram.fsio import atomic_write_text
-from engram.lineage import LINEAGE_FILE, Lineage, LineageError, validate_links
+from engram.lineage import LINEAGE_FILE, Lineage, LineageError, events, merge_events, validate_links
 from engram.relations import Relations, validate_relations
 
 FORMAT = "engram-backup"
@@ -78,7 +79,7 @@ def collect(chateau: Chateau, kg_path: Optional[Path] = None, identity_path: Opt
         "format": FORMAT, "version": VERSION, "engram_version": __version__,
         "exported_at": datetime.now(timezone.utc).isoformat(),
         "wings": [], "rooms": [], "drawers": [], "closets": [], "tunnels": {},
-        "lineage": [], "relations": [], "provenance": [], "knowledge_graph": [], "identity": None, "agents": {},
+        "lineage": [], "lineage_events": [], "relations": [], "provenance": [], "knowledge_graph": [], "identity": None, "agents": {},
     }
     for p in sorted(root.glob("*/wing.json")):
         data["wings"].append(_read_json(p))
@@ -95,6 +96,7 @@ def collect(chateau: Chateau, kg_path: Optional[Path] = None, identity_path: Opt
     for p in sorted(root.glob("*/tunnels.json")):
         data["tunnels"][p.parent.name] = _read_json(p)
     data["lineage"] = Lineage(root).links()
+    data["lineage_events"] = events(root)
     data["relations"] = Relations(root).links()
     for p in sorted((root / "provenance").glob("*.json")):
         data["provenance"].append(_read_json(p))
@@ -135,6 +137,7 @@ def summary(data: dict) -> dict:
     return {
         "drawers": len(data.get("drawers", [])),
         "lineage_links": len(data.get("lineage", [])),
+        "lineage_events": len(data.get("lineage_events") or []),
         "evidence_links": len(data.get("relations", [])),
         "kg_triples": len(data.get("knowledge_graph", [])),
         "wings": len(data.get("wings", [])),
@@ -286,6 +289,10 @@ def plan_import(data: dict, chateau: Chateau, overwrite: bool = False) -> dict:
             problems.append(f"agent file {name!r}: must be a .json or .jsonl text file")
         else:
             _check_names(problems, "agent file", **{"file name": name})
+    for event in data.get("lineage_events") or []:  # absent in backups from before 1.12
+        if not (isinstance(event, dict) and isinstance(event.get("kind"), str)
+                and isinstance(event.get("at"), str) and isinstance(event.get("ids", []), list)):
+            problems.append(f"lineage event {event!r}: needs a text kind and time, and a list of ids")
     identity = data.get("identity")
     if identity is not None and not isinstance(identity, str):
         problems.append("identity: must be text")
@@ -308,7 +315,7 @@ def import_backup(src, chateau: Chateau, backend=None, kg_path: Optional[Path] =
     plan = plan_import(data, chateau, overwrite=overwrite)
     report = {"drawers_added": len(plan["drawers"]), "drawers_skipped": plan["skipped"],
               "lineage_links_added": len(plan["links"]), "evidence_links_added": len(plan["relations"]),
-              "kg_triples_added": 0, "dry_run": dry_run}
+              "kg_triples_added": 0, "events_added": 0, "dry_run": dry_run}
     if dry_run:
         report["kg_triples_in_backup"] = len(data.get("knowledge_graph") or [])
         return report
@@ -355,6 +362,8 @@ def import_backup(src, chateau: Chateau, backend=None, kg_path: Optional[Path] =
         Lineage(root).replace_all(plan["merged_links"])
     if plan["relations"]:
         Relations(root).replace_all(plan["merged_relations"])
+    if data.get("lineage_events"):
+        report["events_added"] = merge_events(root, data["lineage_events"])
 
     if kg_path and data.get("knowledge_graph"):
         from engram.knowledge_graph import KnowledgeGraph

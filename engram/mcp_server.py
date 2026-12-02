@@ -84,7 +84,10 @@ INSTRUCTIONS = (
     "it returns only clearly relevant memories, or says nothing matched. "
     "When the user makes a decision or states a lasting fact or preference, save it with "
     "engram_add_memory. When something changed, call engram_correct on the old memory instead of "
-    "adding a contradicting one. Memories marked OUTDATED are history: use the current version. "
+    "adding a contradicting one. Every memory comes with its truth status: OUTDATED is history, use the "
+    "current version; DISPUTED means an open conflict, so do not state it as fact; INFERENCE, NO EVIDENCE "
+    "is an unsupported AI conclusion; NEEDS REVIEW means its evidence changed. In JSON results this is the "
+    "'trust' field: rely on a memory as a current fact only when usable_as_current_fact is true. "
     "Say where a memory came from with 'source' (user, primary, secondary, tool, inference) and, when "
     "you save a conclusion, link it to the memories it rests on with 'based_on'. When asked why you "
     "believe something, or before relying on a conclusion, call engram_why: it shows the evidence, "
@@ -592,7 +595,7 @@ class EngramMCPServer:
 
     def _tool_engram_source(self, memory_id, source, source_ref=""):
         from engram.relations import set_source
-        return set_source(self.palace, memory_id, source, source_ref)
+        return set_source(self.palace, memory_id, source, source_ref, by="mcp")
 
     def _tool_engram_why(self, memory_id, query=None):
         from engram.relations import explain
@@ -600,13 +603,14 @@ class EngramMCPServer:
 
     def _tool_engram_check(self):
         from engram.relations import check
-        return check(self.palace)
+        return check(self.palace, kg=self.kg)
 
     def _tool_engram_supersede(self, old_id, new_id=None, reason="", undo=False):
         from engram.lineage import Lineage, LineageError, supersede_memory
         if undo:
             drawer = self.palace.find_drawer(old_id) or self._missing(old_id)
-            return {"restored": Lineage(self.palace.path).restore(drawer.id), "id": drawer.id}
+            return {"restored": Lineage(self.palace.path).restore(drawer.id, reason=reason, by="mcp"),
+                    "id": drawer.id, **Lineage(self.palace.path).status(drawer.id)}
         if not new_id:
             raise LineageError("new_id is required unless undo is true")
         return supersede_memory(self.palace, old_id, new_id, reason=reason, by="mcp")
@@ -640,7 +644,7 @@ class EngramMCPServer:
         from datetime import datetime, timezone
         at = datetime.now(timezone.utc).isoformat() if active_only else None
         triples = self.kg.query(entity, predicate=predicate, active_at=at)
-        return [t.to_dict() for t in triples]
+        return self.kg.with_conflicts(triples)
 
     def _tool_engram_kg_add(self, subject, predicate, object, valid_from=None, valid_until=None, confidence=1.0):
         t = self.kg.add(subject, predicate, object, valid_from=valid_from,
@@ -652,7 +656,7 @@ class EngramMCPServer:
         return {"invalidated": count}
 
     def _tool_engram_kg_timeline(self, entity):
-        return [t.to_dict() for t in self.kg.timeline(entity)]
+        return self.kg.with_conflicts(self.kg.timeline(entity))
 
     def _tool_engram_list_wings(self):
         return [w.to_dict() for w in self.palace.list_wings()]
@@ -661,17 +665,18 @@ class EngramMCPServer:
         return [r.to_dict() for r in self.palace.list_rooms(wing)]
 
     def _tool_engram_get_drawer(self, drawer_id, wing=None, room=None, hall=None):
+        from engram.trust import TrustResolver
         for drawer in self.palace.iter_drawers(wing=wing, room=room, hall=hall):
             if drawer.id == drawer_id:
-                return drawer.to_dict()
+                return {**drawer.to_dict(), "trust": TrustResolver(self.palace).resolve(drawer.id)}
         return None
 
     def _tool_engram_delete_drawer(self, wing, room, hall, drawer_id):
         from engram.forget import forget
         if self.palace.get_drawer(wing, room, hall, drawer_id) is None:
             return {"deleted": False}
-        forget(self.palace, self.backend, drawer_id)              # also cleans correction and evidence links
-        return {"deleted": True}
+        what = forget(self.palace, self.backend, drawer_id, by="mcp")  # keeps the correction chain whole
+        return {"deleted": True, **what}
 
     def _tool_engram_create_wing(self, name, description=""):
         w = self.palace.create_wing(name, description=description)

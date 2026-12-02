@@ -1,5 +1,60 @@
 # Changelog
 
+## Unreleased (planned 1.12.0: trust enforcement)
+
+**Every memory now arrives with its truth status.** Before, search labelled
+corrected memories but other read paths did not: fetching a memory by ID,
+the wake-up note, room context and replay delivered outdated or disputed
+memories as plain text, and recall showed disputes and unsupported
+inferences with no label. All of them now go through one resolver
+(`engram/trust.py`). Text gets a label (`OUTDATED`, `DISPUTED`,
+`INFERENCE, NO EVIDENCE`, `NEEDS REVIEW`), and MCP results get a `trust`
+field with `status`, `usable_as_current_fact`, `claim`, `source`, `warnings`
+and, where relevant, `current_id` or `disputed_with`. A memory with no
+recorded source is not flagged.
+
+**Nothing built ahead of time repeats a corrected fact.** The wake-up facts
+(L1) and room summaries (L2) were only rebuilt by hand, so after a
+correction they kept serving the old fact. They now rebuild themselves when
+a correction, dispute or evidence link changes. L1 keeps only facts usable as
+current facts, and room summaries leave out replaced memories and label the
+rest.
+
+**Correction history is kept.**
+
+- Undoing a correction (`engram supersede <id> --undo`) used to erase the link
+  and leave no trace. The two memories are now marked as disputed until
+  someone decides, and the undo is logged with its reason.
+- Removing a dispute, changing a memory's source and deleting a memory are
+  logged too, in `lineage_events.jsonl`. `engram history` and `engram_history`
+  show the log, and backups carry it.
+- Deleting the middle of a chain (A replaced by B replaced by C) used to make
+  A current again. A is now linked to C and stays outdated.
+- When a disputed memory is corrected, the dispute moves to the correction
+  instead of vanishing.
+
+**Evidence problems are followed all the way down.**
+
+- A decision two links above a corrected measurement is flagged; before, only
+  direct evidence was checked.
+- A conclusion that rests only on unsupported AI inferences is treated as an
+  inference, not as supported.
+- `engram check` also reports knowledge-graph facts with two current values,
+  and inferences relabelled as a record with no reference.
+
+**Smaller fixes**
+
+- The knowledge graph rejects dates it cannot read, and compares times as
+  instants, so `2026-04-09T10:00Z` and `2026-04-09T12:00+02:00` are the same
+  time. `engram_kg_query` and `engram_kg_timeline` mark values that conflict
+  with another current value.
+- Typed-memory validation matches whole words: "deciding" is no longer a
+  decision, and "not decided yet" is not accepted as one. A typed
+  memory's source now reaches `engram why`.
+
+Recall is a little slower (74 → 89 ms at 2,000 memories), and `engram check`
+is faster (4.3 → 2.5 s).
+
 ## 1.11.0
 
 **`engram ui` now shows your real memory.** The page used to be a separate notes

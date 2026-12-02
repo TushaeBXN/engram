@@ -261,8 +261,7 @@ def cmd_compress(
     room: Optional[str] = typer.Option(None, "--room", "-r", help="Room to compress."),
 ):
     """Rebuild ES closets for wings/rooms."""
-    from engram.chateau import HALL_TYPES, Closet
-    from engram.shorthand import compress as es_compress
+    from engram.layers import build_closets
     palace = _palace()
 
     wings_to_process = [w.name for w in palace.list_wings()] if not wing else [wing]
@@ -273,19 +272,7 @@ def cmd_compress(
         for r in rooms:
             if not r:
                 continue
-            for hall in HALL_TYPES:
-                drawers = list(palace.iter_drawers(wing=wname, room=r.name, hall=hall))
-                if not drawers:
-                    continue
-                combined = "\n".join(d.content for d in drawers[:20])
-                closet = Closet(
-                    content=es_compress(combined),
-                    wing=wname,
-                    room=r.name,
-                    hall=hall,
-                )
-                palace.save_closet(closet)
-                total += 1
+            total += build_closets(palace, wname, r.name)
 
     console.print(f"[green]✓[/green] Rebuilt [bold]{total}[/bold] closet(s).")
 
@@ -331,7 +318,11 @@ def cmd_kg_add(
 ):
     """Add a triple to the knowledge graph."""
     kg = _kg()
-    t = kg.add(subject, predicate, obj, valid_from=from_date, valid_until=until, source="cli")
+    try:
+        t = kg.add(subject, predicate, obj, valid_from=from_date, valid_until=until, source="cli")
+    except ValueError as exc:
+        console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(1)
     console.print(f"[green]✓[/green] Added: {t.subject} {t.predicate} {t.object}")
 
 
@@ -344,7 +335,11 @@ def cmd_kg_invalidate(
 ):
     """Mark a triple as no longer valid."""
     kg = _kg()
-    count = kg.invalidate(subject, predicate, obj, ended=ended)
+    try:
+        count = kg.invalidate(subject, predicate, obj, ended=ended)
+    except ValueError as exc:
+        console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(1)
     console.print(f"[green]✓[/green] Invalidated {count} triple(s).")
 
 
@@ -520,8 +515,10 @@ def cmd_supersede(
     palace = _palace()
     if undo:
         drawer = _lineage_call(_find_or_fail, palace, old_id)
-        if Lineage(palace.path).restore(drawer.id):
-            console.print(f"[green]✓[/green] {short_id(drawer.id)} is current again.")
+        replacement = Lineage(palace.path).status(drawer.id)["superseded_by"]
+        if Lineage(palace.path).restore(drawer.id, reason=reason, by="cli"):
+            console.print(f"[green]✓[/green] {short_id(drawer.id)} is current again. It and "
+                          f"{short_id(replacement)} are marked as disputed until one replaces the other.")
         else:
             console.print(f"{short_id(drawer.id)} was not replaced; nothing changed.")
         return
@@ -560,10 +557,11 @@ def cmd_history(memory_id: str = typer.Argument(..., help="ID (or first 8+ chara
         console.print(f"  Current version: [bold]{short_id(h['current_id'])}[/bold]")
     if h["disputed_with"]:
         console.print(f"  Disputed with: {', '.join(short_id(x) for x in h['disputed_with'])}")
-    if not h["history"]:
+    if not h["history"] and not h.get("events"):
         console.print("  [dim]No corrections recorded.[/dim]")
         return
-    console.print("\n[bold]History[/bold] (oldest first)")
+    if h["history"]:
+        console.print("\n[bold]History[/bold] (oldest first)")
     for step in h["history"]:
         when = step["at"][:10]
         why = f" — {escape(step['reason'])}" if step.get("reason") else ""
@@ -572,6 +570,37 @@ def cmd_history(memory_id: str = typer.Argument(..., help="ID (or first 8+ chara
             console.print(f"     [dim]was:[/dim] {escape(step['old_text'][:120])}")
         if step.get("new_text"):
             console.print(f"     [dim]now:[/dim] {escape(step['new_text'][:120])}")
+    if h.get("events"):
+        console.print("\n[bold]Changes[/bold] (oldest first)")
+    for event in h.get("events", []):
+        console.print(f"  {event.get('at', '')[:10]}  {escape(_describe_event(event))}")
+
+
+def _describe_event(event: dict) -> str:
+    """One line for a logged change (engram.lineage.events)."""
+    ids = [short_id(i) for i in event.get("ids", [])]
+    kind = event.get("kind", "")
+    if kind == "restored" and len(ids) == 2:
+        text = f"correction undone: {ids[0]} no longer replaced by {ids[1]}; the two are now disputed"
+    elif kind == "undisputed" and len(ids) == 2:
+        text = f"dispute between {ids[0]} and {ids[1]} removed"
+    elif kind == "source_changed" and ids:
+        text = f"source of {ids[0]} changed from {event.get('from') or 'none'} to {event.get('to')}"
+        if event.get("ref"):
+            text += f" ({event['ref']})"
+    elif kind == "forgotten" and ids:
+        text = f"{ids[0]} deleted"
+        if event.get("now_replaced_by"):
+            text += f"; {', '.join(ids[1:])} now replaced by {short_id(event['now_replaced_by'])}"
+        elif event.get("current_again"):
+            text += f"; {', '.join(short_id(i) for i in event['current_again'])} current again"
+    else:
+        text = f"{kind} {', '.join(ids)}"
+    if event.get("reason"):
+        text += f" — {event['reason']}"
+    if event.get("by"):
+        text += f" (by {event['by']})"
+    return text
 
 
 # ---------------------------------------------------------------------------
@@ -599,11 +628,16 @@ def cmd_forget(
     for label, key in notes:
         for other in what[key]:
             console.print(f"  [yellow]{label}:[/yellow] {short_id(other['id'])}  {escape(other['text'][:90])}", highlight=False)
+    if what.get("now_replaced_by"):
+        spliced = what["now_replaced_by"]
+        for other in spliced["replaced"]:
+            console.print(f"  [yellow]stays outdated, now replaced by {short_id(spliced['by']['id'])}:[/yellow] "
+                          f"{short_id(other['id'])}  {escape(other['text'][:90])}", highlight=False)
     if not yes:
         console.print("\n[dim]Nothing was deleted. Add --yes to delete it. It can't be undone, and earlier "
                       "exports still contain it.[/dim]")
         return
-    _lineage_call(forget, palace, _backend(), memory_id)
+    _lineage_call(forget, palace, _backend(), memory_id, by="cli")
     console.print(f"[green]✓[/green] Forgot {short_id(m['id'])}.")
 
 
@@ -735,8 +769,9 @@ def cmd_check(as_json: bool = typer.Option(False, "--json", help="Print the repo
     """Find conclusions whose evidence changed, unsupported inferences, open conflicts and broken links."""
     from rich.markup import escape
 
+    from engram.knowledge_graph import KnowledgeGraph
     from engram.relations import check
-    report = check(_palace())
+    report = check(_palace(), kg=KnowledgeGraph())
     if as_json:
         print(json.dumps(report, indent=2, ensure_ascii=False))
         return
@@ -745,15 +780,24 @@ def cmd_check(as_json: bool = typer.Option(False, "--json", help="Print the repo
         return
     for item in report["stale_support"]:
         m, ev = item["memory"], item["evidence"]
-        what = (f"was corrected (now {short_id(ev['current_id'])})" if item["problem"] == "superseded"
-                else "is disputed")
+        what = {"superseded": f"was corrected (now {short_id(ev.get('current_id', ''))})",
+                "disputed": "is disputed"}.get(item["problem"], f"rests on changed evidence ({item.get('path', '')})")
         console.print(f"[yellow]Evidence changed[/yellow]  {short_id(m['id'])} rests on {short_id(ev['id'])}, "
-                      f"which {what}.", highlight=False)
+                      f"which {escape(what)}.", highlight=False)
         console.print(f"  [dim]{escape(m['text'][:120])}[/dim]", highlight=False)
     for m in report["unsupported_inferences"]:
-        console.print(f"[yellow]No evidence[/yellow]  {short_id(m['id'])} is an inference with nothing linked "
-                      "as evidence.", highlight=False)
+        why_flagged = ("rests only on inferences with no evidence" if m.get("laundered")
+                       else "is an inference with nothing linked as evidence")
+        console.print(f"[yellow]No evidence[/yellow]  {short_id(m['id'])} {why_flagged}.", highlight=False)
         console.print(f"  [dim]{escape(m['text'][:120])}[/dim]", highlight=False)
+    for m in report.get("unreferenced_source_changes", []):
+        console.print(f"[yellow]Relabelled[/yellow]  {short_id(m['id'])} was an inference, now '{m['source']}', "
+                      "with no reference.", highlight=False)
+        console.print(f"  [dim]{escape(m['text'][:120])}[/dim]", highlight=False)
+    for c in report.get("kg_conflicts", []):
+        values = ", ".join(sorted({t["object"] for t in c["active_triples"]}))
+        console.print(f"[yellow]Knowledge graph[/yellow]  {escape(c['subject'])} {escape(c['predicate'])} "
+                      f"has several current values: {escape(values)}.", highlight=False)
     for c in report["unresolved_conflicts"]:
         console.print(f"[yellow]Undecided[/yellow]  {short_id(c['a']['id'])} and {short_id(c['b']['id'])} "
                       f"conflict (since {c['since'][:10]}).", highlight=False)
@@ -811,7 +855,8 @@ def cmd_import(
                   f"({report['drawers_skipped']} already present), "
                   f"{_n(report['lineage_links_added'], 'correction')}, "
                   f"{_n(report['evidence_links_added'], 'evidence link')}"
-                  + ("" if dry_run else f", {_n(report['kg_triples_added'], 'knowledge-graph fact')}") + ".")
+                  + ("" if dry_run else f", {_n(report['kg_triples_added'], 'knowledge-graph fact')}, "
+                                    f"{_n(report['events_added'], 'history event')}") + ".")
 
 # ---------------------------------------------------------------------------
 # engram provenance

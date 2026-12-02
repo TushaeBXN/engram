@@ -114,6 +114,7 @@ class Searcher:
                     # plus, for corrected memories: "superseded_by",
                     # "current_id", "replaced_at", "reason", "supersedes",
                     # "disputed_with" (see engram.lineage.annotate)
+                    "trust": {...},  # engram.trust.TrustResolver.resolve
                 }
 
             A memory that was replaced is still returned, directly below
@@ -188,7 +189,10 @@ class Searcher:
                                          top=int(self.config.get("rerank_top", 20)))
         # Lineage: label outdated memories and put their replacement first.
         if self.lineage is not None:
-            results = annotate(results, self.lineage, self.palace.find_drawer)
+            results = annotate(results, self.lineage, self.palace.find_drawer)[:n]
+            # Every result leaves with its truth status (engram.trust).
+            from engram.trust import TrustResolver
+            return TrustResolver(self.palace).annotate(results)
         return results[:n]
 
     def get_by_id(self, drawer_id: str) -> Optional[Drawer]:

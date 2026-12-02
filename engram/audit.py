@@ -174,22 +174,9 @@ class Auditor:
         return latest
 
     def _build_closets(self, wing: str, room: str) -> None:
-        """Build ES closets for a room from its drawers."""
-        from engram.chateau import Closet
-        from engram.shorthand import compress
-
-        for hall in HALL_TYPES:
-            drawers = list(self.palace.iter_drawers(wing=wing, room=room, hall=hall))
-            if not drawers:
-                continue
-            combined = "\n".join(d.content for d in drawers[:10])
-            closet = Closet(
-                content=compress(combined),
-                wing=wing,
-                room=room,
-                hall=hall,
-            )
-            self.palace.save_closet(closet)
+        """Build ES closets for a room from its drawers (outdated ones left out; engram.layers)."""
+        from engram.layers import build_closets
+        build_closets(self.palace, wing, room)
 
 
 # ---------------------------------------------------------------------------

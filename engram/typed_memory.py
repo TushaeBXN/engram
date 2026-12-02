@@ -71,17 +71,23 @@ class TypedMemory:
 
         return True, ""
 
+    # Whole words only: "like" must not match "unlikely". These are cues that the text is
+    # phrased as the type says, not proof of meaning.
+    _INSTRUCTION = re.compile(r"\b(?:must|should|always|never|need to|required|do not|don't|do)\b", re.I)
+    _DECISION = re.compile(r"\b(?:because|since|due to|based on|therefore|chosen|chose|decided)\b", re.I)
+    _UNDECIDED = re.compile(r"\b(?:not|never|yet to)\s+(?:yet\s+)?(?:been\s+)?(?:decided|chosen|decide|choose)\b"
+                            r"|\b(?:haven't|hasn't|didn't|undecided)\b", re.I)
+    _PREFERENCE = re.compile(r"\b(?:prefers?|preferred|likes?|dislikes?|preference|favou?rs?|favou?rite|"
+                             r"rather|instead)\b", re.I)
+
     def _validate_instruction(self) -> bool:
-        words = {"must", "should", "always", "never", "need to", "required", "do not", "do "}
-        return any(w in self.content.lower() for w in words)
+        return bool(self._INSTRUCTION.search(self.content))
 
     def _validate_decision(self) -> bool:
-        words = {"because", "since", "due to", "based on", "therefore", "chosen", "decided"}
-        return any(w in self.content.lower() for w in words)
+        return bool(self._DECISION.search(self.content)) and not self._UNDECIDED.search(self.content)
 
     def _validate_preference(self) -> bool:
-        words = {"prefer", "like", "dislike", "preference", "favor", "rather", "instead"}
-        return any(w in self.content.lower() for w in words)
+        return bool(self._PREFERENCE.search(self.content))
 
     def to_tagged_text(self) -> str:
         """Original text with a type prefix and confidence stars (stored in drawers)."""
@@ -122,6 +128,20 @@ class TypedMemory:
             "version": self.version,
             "previous_version_id": self.previous_version_id or "",
         }
+
+
+def drawer_source(typed_source: str) -> str:
+    """The provenance source (engram.relations.SOURCE_KINDS) for a typed memory's source.
+
+    ``ai`` is an AI's conclusion, so ``inference``; the shared kinds pass
+    through. Others (``miner``, ``conversation``, ``file``) say how it was
+    collected, not how reliable it is, so they stay unrecorded rather than guessed.
+    """
+    from engram.relations import SOURCE_KINDS
+    value = (typed_source or "").strip().lower()
+    if value == "ai":
+        return "inference"
+    return value if value in SOURCE_KINDS else ""
 
 
 class TypedMemoryStore:
@@ -171,6 +191,7 @@ class TypedMemoryStore:
             hall=hall,
             timestamp=memory.created_at.isoformat(),
             tags=tags,
+            source=drawer_source(memory.source),
         )
         self.palace.save_drawer(drawer)
 

@@ -177,12 +177,12 @@ def link_memories(chateau, memory_id: str, kind: str, target_id: str, reason: st
         link, created = rel.add(kind, a.id, b.id, reason=reason, by=by)
     elif kind == "contradicts":
         if undo:
-            return {**out, "removed": lineage.undispute(a.id, b.id)}
+            return {**out, "removed": lineage.undispute(a.id, b.id, reason=reason, by=by)}
         link, created = lineage.dispute(a.id, b.id, reason=reason, by=by)
     else:  # supersedes / updates: a replaces b
         if undo:
             current = lineage.status(b.id)["superseded_by"] == a.id
-            return {**out, "removed": current and lineage.restore(b.id)}
+            return {**out, "removed": current and lineage.restore(b.id, reason=reason, by=by)}
         link, created = lineage.supersede(b.id, a.id, reason=reason, by=by)
     return {**out, "link": link, "created": created}
 
@@ -211,24 +211,36 @@ def attach_evidence(chateau, memory_id: str, evidence: list[tuple[str, str]], re
     return [rel.add(kind, memory_id, target, reason=reason, by=by)[0] for kind, target in evidence]
 
 
-def set_source(chateau, memory_id: str, kind: str, ref: str = "") -> dict:
-    """Record where a stored memory came from (see :data:`SOURCE_KINDS`)."""
+def set_source(chateau, memory_id: str, kind: str, ref: str = "", by: str = "") -> dict:
+    """Record where a stored memory came from (see :data:`SOURCE_KINDS`).
+
+    A change of source is logged (from, to, reference, who), so relabelling
+    an inference as a primary source is always visible to ``engram why``.
+    """
+    from engram.lineage import record_event
+
     if not kind:
         raise LineageError(f"say where it came from: one of {', '.join(SOURCE_KINDS)}")
     check_source(kind)
     drawer = _resolve(chateau, memory_id)
+    before = drawer.source or ""
     changed = (drawer.source, drawer.source_ref) != (kind, ref or drawer.source_ref)
     drawer.source, drawer.source_ref = kind, ref or drawer.source_ref
     if changed:
         chateau.save_drawer(drawer)
+        record_event(chateau.path, "source_changed", [drawer.id], **{"from": before or None, "to": kind,
+                                                                      "ref": ref, "by": by})
     return {"memory": _summary(drawer), "source": kind, "source_ref": drawer.source_ref, "changed": changed}
 
 
-def claim_type(drawer, evidence_links: list[dict]) -> str:
-    """'inference', 'supported' (a conclusion resting on evidence) or 'direct' (recorded as given)."""
-    if drawer.source == "inference" or any(lk["kind"] == "derived_from" for lk in evidence_links):
-        return "inference"
-    return "supported" if evidence_links else "direct"
+def claim_type(chateau, memory_id: str) -> str:
+    """'inference', 'supported' (a conclusion resting on sound evidence) or 'direct' (recorded as given).
+
+    Follows evidence all the way down (:class:`engram.trust.TrustResolver`):
+    a conclusion resting only on unsupported inferences is an inference too.
+    """
+    from engram.trust import TrustResolver
+    return TrustResolver(chateau).basis(memory_id)["claim"]
 
 
 def _brief(chateau, lineage: Lineage, memory_id: str, chars: int = 300) -> dict:
@@ -294,12 +306,18 @@ def explain(chateau, memory_id: str, query: Optional[str] = None, searcher=None,
     and lists ``concerns``: corrected or disputed evidence, unsupported
     inferences, unresolved conflicts. Nothing is rewritten.
     """
+    from engram.lineage import events
+    from engram.trust import TrustResolver
+
     drawer = _resolve(chateau, memory_id)
     lineage, rel = Lineage(chateau.path), Relations(chateau.path)
+    resolver = TrustResolver(chateau)
     memory = _brief(chateau, lineage, drawer.id, chars=1000)
     evidence = _evidence_tree(chateau, lineage, rel, drawer.id, depth, {drawer.id})
-    claim = claim_type(drawer, rel.evidence(drawer.id))
+    basis = resolver.basis(drawer.id)
+    claim = basis["claim"]
     info = lineage.status(drawer.id)
+    source_changes = [e for e in events(chateau.path, drawer.id) if e["kind"] == "source_changed"]
     history = []
     for link in lineage.earlier_versions(drawer.id):
         prior = link["old"]
@@ -315,8 +333,19 @@ def explain(chateau, memory_id: str, query: Optional[str] = None, searcher=None,
                      for lk in rel.dependents(drawer.id)],
         "conflicts": [_brief(chateau, lineage, other) for other in info["disputed_with"]],
         "history": history,
+        "source_changes": source_changes,
+        "trust": resolver.resolve(drawer.id),
         "concerns": _concerns(memory, evidence, claim),
     }
+    if basis["laundered"]:
+        result["concerns"].append("this rests only on inferences that have no evidence of their own")
+    elif basis["unsupported"] and evidence:
+        result["concerns"].append("this is an inference whose evidence is itself unsupported")
+    for change in source_changes if not drawer.source_ref else []:
+        if change.get("from") == "inference" and change.get("to") != "inference":
+            result["concerns"].append(
+                f"its source was changed from 'inference' to '{change['to']}' on {change['at'][:10]} "
+                "with no reference; check what it rests on")
     if query and searcher is not None:
         result["relevance"] = relevance(searcher, drawer.id, query)
     return result
@@ -338,26 +367,32 @@ def relevance(searcher, memory_id: str, query: str, n: int = 50) -> dict:
     return {"query": query, "rank": None, "note": f"not among the top {n} results for this query"}
 
 
-def check(chateau) -> dict:
+def check(chateau, kg=None) -> dict:
     """Maintenance report: what needs a person's (or agent's) attention. Changes nothing.
 
-    * ``stale_support``: current memories resting on evidence that has since
-      been corrected or disputed.
-    * ``unsupported_inferences``: current inferences with no recorded evidence.
+    * ``stale_support``: current memories resting, at any depth, on evidence
+      that has since been corrected, disputed or deleted.
+    * ``unsupported_inferences``: current inferences with no sound evidence,
+      including conclusions that rest only on such inferences (``laundered``).
     * ``unresolved_conflicts``: pairs marked as contradicting where both are
       still current.
     * ``broken_links``: links to memories that no longer exist.
+    * ``kg_conflicts``: knowledge-graph facts with several current values
+      (only when *kg* is given).
+    * ``unreferenced_source_changes``: memories once recorded as an AI
+      inference, since relabelled as a stronger source with no reference.
     """
+    from engram.trust import TrustResolver
+
     lineage, rel = Lineage(chateau.path), Relations(chateau.path)
-    exists: dict[str, bool] = {}
+    resolver = TrustResolver(chateau)
 
     def present(mid: str) -> bool:
-        if mid not in exists:
-            exists[mid] = chateau.find_drawer(mid) is not None
-        return exists[mid]
+        return resolver._drawer(mid) is not None
 
     report: dict[str, list] = {"stale_support": [], "unsupported_inferences": [],
-                               "unresolved_conflicts": [], "broken_links": []}
+                               "unresolved_conflicts": [], "broken_links": [], "kg_conflicts": [],
+                               "unreferenced_source_changes": []}
     for lk in rel.links():
         missing = [m for m in (lk["from"], lk["to"]) if not present(m)]
         if missing:
@@ -366,10 +401,14 @@ def check(chateau) -> dict:
         if lineage.status(lk["from"])["status"] == "superseded":
             continue  # history: the old position keeps the evidence it had
         ev = lineage.status(lk["to"])
+        entry = {"memory": _brief(chateau, lineage, lk["from"]), "relation": lk["kind"],
+                 "evidence": _brief(chateau, lineage, lk["to"])}
         if ev["status"] in ("superseded", "disputed"):
-            report["stale_support"].append({
-                "memory": _brief(chateau, lineage, lk["from"]), "relation": lk["kind"],
-                "evidence": _brief(chateau, lineage, lk["to"]), "problem": ev["status"]})
+            report["stale_support"].append({**entry, "problem": ev["status"]})
+        elif resolver.basis(lk["to"])["stale"]:
+            below = resolver.basis(lk["to"])["stale"]
+            report["stale_support"].append({**entry, "problem": "evidence_changed_below",
+                                             "path": f"{lk['to'][:8]} → {below[0]}"})
     for lk in lineage.links():
         if any(not present(m) for m in (lk["old"], lk["new"])):
             report["broken_links"].append({**lk, "missing": [m for m in (lk["old"], lk["new"]) if not present(m)]})
@@ -380,9 +419,25 @@ def check(chateau) -> dict:
                 "reason": lk.get("reason") or None, "since": lk["at"]})
     with_evidence = {lk["from"] for lk in rel.links()}
     for drawer in chateau.iter_drawers():
-        if drawer.source == "inference" and drawer.id not in with_evidence \
-                and lineage.status(drawer.id)["status"] != "superseded":
-            report["unsupported_inferences"].append(_brief(chateau, lineage, drawer.id))
-    report["ok"] = not any(report[k] for k in ("stale_support", "unsupported_inferences",
-                                               "unresolved_conflicts", "broken_links"))
+        if drawer.source != "inference" and drawer.id not in with_evidence:
+            continue  # recorded as given: nothing to follow
+        if lineage.status(drawer.id)["status"] == "superseded":
+            continue
+        basis = resolver.basis(drawer.id)
+        if basis["unsupported"]:
+            report["unsupported_inferences"].append({**_brief(chateau, lineage, drawer.id),
+                                                     **({"laundered": True} if basis["laundered"] else {})})
+    from engram.lineage import events
+    relabelled = {e["ids"][0]: e for e in events(chateau.path)
+                  if e["kind"] == "source_changed" and e.get("from") == "inference" and e.get("to") != "inference"}
+    for mid, change in relabelled.items():
+        drawer = chateau.find_drawer(mid)
+        if drawer is not None and drawer.source not in ("", "inference") and not drawer.source_ref \
+                and lineage.status(mid)["status"] != "superseded":
+            report["unreferenced_source_changes"].append({**_brief(chateau, lineage, mid), "from": "inference",
+                                                          "changed_at": change["at"], "by": change.get("by")})
+    if kg is not None:
+        report["kg_conflicts"] = kg.detect_tenure_conflicts()
+    report["ok"] = not any(report[k] for k in ("stale_support", "unsupported_inferences", "unresolved_conflicts",
+                                               "broken_links", "kg_conflicts", "unreferenced_source_changes"))
     return report

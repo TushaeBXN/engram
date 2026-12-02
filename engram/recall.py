@@ -214,24 +214,49 @@ def _previous(r: dict, palace, shown: set) -> str:
     return f' (before, until {link["at"][:10]}{why}: "{text}")'
 
 
+LEGEND = {
+    "OUTDATED": "OUTDATED is history; use the current version",
+    "DISPUTED": "DISPUTED is an open conflict; do not state it as fact",
+    "INFERENCE": "INFERENCE, NO EVIDENCE is an AI conclusion nothing supports",
+    "NEEDS REVIEW": "NEEDS REVIEW means its evidence has changed",
+}
+
+
+def _label(r: dict, resolver) -> str:
+    """The memory's truth label, from engram.trust (every note line carries one when something is wrong)."""
+    if resolver is not None:
+        label = resolver.label(r["id"], r.get("trust"))
+    elif r.get("status") == "superseded":
+        label = f"OUTDATED (replaced by {str(r.get('current_id', ''))[:8]})"
+    else:
+        label = ""
+    if not label and r.get("supersedes"):
+        label = "CURRENT"
+    return label
+
+
 def format_note(picked: list[dict], palace=None) -> str:
-    lines = [HEADER]
+    resolver = None
+    if palace is not None and getattr(palace, "path", None) is not None:
+        from engram.trust import TrustResolver
+        resolver = TrustResolver(palace)
     shown = {r["id"] for r in picked}
+    lines, labels = [], []
     for r in picked:
         meta = r.get("metadata") or {}
         where = "/".join(x for x in (meta.get("wing"), meta.get("room")) if x)
         when = (meta.get("timestamp") or "")[:10]
-        label = ""
-        if r.get("status") == "superseded":
-            label = f"OUTDATED (replaced by {str(r.get('current_id', ''))[:8]}) "
-        elif r.get("supersedes"):
-            label = "CURRENT "
+        label = _label(r, resolver)
+        labels.append(label)
         text = " ".join(r["text"].split())
         if len(text) > SNIPPET_CHARS:
             text = text[:SNIPPET_CHARS].rsplit(" ", 1)[0] + " …"
         head = " · ".join(x for x in (where, when) if x)
-        lines.append(f"- {label}({head}) {text} [id {r['id'][:13]}]{_previous(r, palace, shown)}")
-    return "\n".join(lines)
+        lines.append(f"- {label + ' ' if label else ''}({head}) {text} [id {r['id'][:13]}]"
+                     f"{_previous(r, palace, shown)}")
+    used = [text for key, text in LEGEND.items() if any(key in label for label in labels)]
+    header = HEADER if not used else HEADER[:-1] + " Labels: " + "; ".join(used) + ".]"
+    return "\n".join([header] + lines)
 
 
 def recall(prompt: str, session_id: str = "", searcher=None, cfg: Optional[dict] = None,

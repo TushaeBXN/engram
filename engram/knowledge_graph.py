@@ -27,6 +27,28 @@ from engram.config import ENGRAM_DIR
 DB_PATH = ENGRAM_DIR / "kg.db"
 
 
+def _instant(value: Optional[str]) -> Optional[datetime]:
+    """An ISO 8601 date or time as a UTC instant; None if it can't be read.
+
+    A date alone means its start (00:00 UTC); a time without an offset is UTC.
+    """
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+
+
+def check_time(name: str, value: Optional[str]) -> Optional[str]:
+    """Refuse a date or time Engram could not compare, instead of storing it and getting it wrong."""
+    if value and _instant(value) is None:
+        raise ValueError(f"{name}: cannot read {value!r} as a date; use YYYY-MM-DD or an ISO 8601 time "
+                         "such as 2026-03-01T09:00:00+00:00")
+    return value
+
+
 @dataclass
 class Triple:
     """A temporal knowledge graph triple."""
@@ -41,12 +63,21 @@ class Triple:
     id: Optional[int] = None   # set by DB on insert
 
     def is_active(self, at: Optional[str] = None) -> bool:
-        """Return True if the triple is active at *at* (ISO datetime string)."""
-        now = at or datetime.now(timezone.utc).isoformat()
-        if self.valid_from and now < self.valid_from:
-            return False
-        if self.valid_until and now > self.valid_until:
-            return False
+        """Return True if the triple is active at *at* (ISO date or time; default now).
+
+        Times are compared as instants, so offsets count. A bound stored
+        before dates were checked and that can't be read is compared as text,
+        as before.
+        """
+        now_text = at or datetime.now(timezone.utc).isoformat()
+        now = _instant(now_text)
+        start, end = _instant(self.valid_from), _instant(self.valid_until)
+        if self.valid_from:
+            if (now < start) if (now and start) else (now_text < self.valid_from):
+                return False
+        if self.valid_until:
+            if (now > end) if (now and end) else (now_text > self.valid_until):
+                return False
         return True
 
     def to_dict(self) -> dict:
@@ -107,7 +138,10 @@ class KnowledgeGraph:
         source: str = "manual",
     ) -> Triple:
         """Insert a new triple.  Does NOT deduplicate — call :meth:`find`
-        first if you want to avoid exact duplicates."""
+        first if you want to avoid exact duplicates. Dates must be ISO 8601
+        (raises ValueError otherwise)."""
+        check_time("valid_from", valid_from)
+        check_time("valid_until", valid_until)
         cur = self._conn.execute(
             """
             INSERT INTO triples (subject, predicate, object, valid_from, valid_until, confidence, source)
@@ -138,18 +172,17 @@ class KnowledgeGraph:
 
         Returns the number of rows updated.
         """
-        ts = ended or datetime.now(timezone.utc).isoformat()
-        cur = self._conn.execute(
-            """
-            UPDATE triples
-               SET valid_until = ?
-             WHERE subject = ? AND predicate = ? AND object = ?
-               AND (valid_until IS NULL OR valid_until > ?)
-            """,
-            (ts, subject, predicate, obj, ts),
-        )
+        ts = check_time("ended", ended) or datetime.now(timezone.utc).isoformat()
+        end = _instant(ts)
+        rows = self._conn.execute(
+            "SELECT id, valid_until FROM triples WHERE subject = ? AND predicate = ? AND object = ?",
+            (subject, predicate, obj),
+        ).fetchall()
+        ids = [r["id"] for r in rows if not r["valid_until"]
+               or ((_instant(r["valid_until"]) > end) if _instant(r["valid_until"]) else r["valid_until"] > ts)]
+        self._conn.executemany("UPDATE triples SET valid_until = ? WHERE id = ?", [(ts, i) for i in ids])
         self._conn.commit()
-        return cur.rowcount
+        return len(ids)
 
     def delete_by_id(self, triple_id: int) -> bool:
         cur = self._conn.execute("DELETE FROM triples WHERE id = ?", (triple_id,))
@@ -231,6 +264,21 @@ class KnowledgeGraph:
     # ------------------------------------------------------------------
     # Conflict detection
     # ------------------------------------------------------------------
+
+    def with_conflicts(self, triples: list[Triple]) -> list[dict]:
+        """*triples* as dicts; a triple active now gains ``conflicts_with`` (the other
+        values its subject and predicate also have now) when there are any."""
+        current: dict[tuple, set] = {}
+        for key in {(t.subject, t.predicate) for t in triples}:
+            current[key] = {t.object for t in self.find(subject=key[0], predicate=key[1]) if t.is_active()}
+        out = []
+        for t in triples:
+            d = t.to_dict()
+            others = sorted(current[(t.subject, t.predicate)] - {t.object})
+            if others and t.is_active():
+                d["conflicts_with"] = others
+            out.append(d)
+        return out
 
     def detect_tenure_conflicts(self) -> list[dict]:
         """Find triples where the same (subject, predicate) has overlapping
