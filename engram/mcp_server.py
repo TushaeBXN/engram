@@ -15,12 +15,12 @@ Tool list (31):
     6.  engram_decompress      — ES decompress text
     7.  engram_kg_query        — KG entity lookup
     8.  engram_kg_add          — add KG triple
-    9.  engram_kg_invalidate   — invalidate KG triple
+    9.  engram_kg_invalidate   — invalidate KG triple (preview unless confirm=true + reason)
     10. engram_kg_timeline     — chronological entity timeline
     11. engram_list_wings      — list all wings
     12. engram_list_rooms      — list rooms in a wing
     13. engram_get_drawer      — fetch a specific drawer
-    14. engram_delete_drawer   — delete a drawer
+    14. engram_delete_drawer   — delete a drawer (preview unless confirm=true + reason)
     15. engram_create_wing     — create a new wing
     16. engram_create_room     — create a new room
     17. engram_diary_write     — write agent diary entry
@@ -91,8 +91,18 @@ INSTRUCTIONS = (
     "Say where a memory came from with 'source' (user, primary, secondary, tool, inference) and, when "
     "you save a conclusion, link it to the memories it rests on with 'based_on'. When asked why you "
     "believe something, or before relying on a conclusion, call engram_why: it shows the evidence, "
-    "whether that evidence has since been corrected, and what is inference rather than record."
+    "whether that evidence has since been corrected, and what is inference rather than record. "
+    "Tools that delete or undo history (engram_delete_drawer, engram_supersede or engram_link with "
+    "undo, engram_kg_invalidate) only return a preview of what would change; to apply it, call again "
+    "with confirm=true and a reason, and tell the user first when it matters. Every such change is logged."
 )
+
+_CONFIRM_PROPS = {
+    "confirm": {"type": "boolean", "default": False,
+                "description": ("Apply the change. Without it the tool only returns a preview of what "
+                                "would change and changes nothing")},
+    "reason": {"type": "string", "description": "Why (required with confirm=true; kept in the history)"},
+}
 
 _SOURCE_PROPS = {
     "source": {"type": "string", "enum": ["user", "primary", "secondary", "tool", "inference"],
@@ -218,7 +228,8 @@ TOOLS: list[dict] = [
     },
     {
         "name": "engram_kg_invalidate",
-        "description": "Invalidate (end) a KG triple.",
+        "description": ("Invalidate (end) a KG triple. Returns a preview of the triples it would "
+                        "end unless confirm=true and a reason are given; the change is logged."),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -226,6 +237,7 @@ TOOLS: list[dict] = [
                 "predicate": {"type": "string"},
                 "object": {"type": "string"},
                 "ended": {"type": "string"},
+                **_CONFIRM_PROPS,
             },
             "required": ["subject", "predicate", "object"],
         },
@@ -269,7 +281,10 @@ TOOLS: list[dict] = [
     },
     {
         "name": "engram_delete_drawer",
-        "description": "Delete a drawer from the château.",
+        "description": ("Delete a memory for good, and every correction and evidence link to it. "
+                        "Returns a preview of what would change unless confirm=true and a reason are "
+                        "given; it cannot be undone (to change a memory, use engram_correct instead). "
+                        "The deletion is logged, without its text."),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -277,6 +292,7 @@ TOOLS: list[dict] = [
                 "room": {"type": "string"},
                 "hall": {"type": "string"},
                 "drawer_id": {"type": "string"},
+                **_CONFIRM_PROPS,
             },
             "required": ["wing", "room", "hall", "drawer_id"],
         },
@@ -405,14 +421,17 @@ TOOLS: list[dict] = [
         "name": "engram_supersede",
         "description": ("Record that one stored memory replaces another (e.g. 'we moved to "
                         "PostgreSQL' replaces 'we use SQLite'). Set undo=true to make the old "
-                        "memory current again. Safe to retry."),
+                        "memory current again: that returns a preview unless confirm=true and a reason "
+                        "are given. Safe to retry."),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "old_id": {"type": "string", "description": "ID of the outdated memory"},
                 "new_id": {"type": "string", "description": "ID of the memory that replaces it"},
-                "reason": {"type": "string"},
                 "undo": {"type": "boolean", "default": False},
+                **_CONFIRM_PROPS,
+                "reason": {"type": "string",
+                           "description": "Why it was replaced, or why the correction is undone (required to confirm an undo)"},
             },
             "required": ["old_id"],
         },
@@ -445,15 +464,18 @@ TOOLS: list[dict] = [
         "description": ("Record how two stored memories relate: 'memory_id <relation> target_id'. "
                         "based_on: target is evidence for memory. derived_from: memory was inferred "
                         "from target. contradicts: they conflict, undecided. supersedes: memory "
-                        "replaces target. undo=true removes the link. Safe to retry."),
+                        "replaces target. undo=true removes the link: that returns a preview unless "
+                        "confirm=true and a reason are given, and the removal is logged. Safe to retry."),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "memory_id": {"type": "string"},
                 "relation": {"type": "string", "enum": ["based_on", "derived_from", "contradicts", "supersedes"]},
                 "target_id": {"type": "string"},
-                "reason": {"type": "string"},
                 "undo": {"type": "boolean", "default": False},
+                **_CONFIRM_PROPS,
+                "reason": {"type": "string",
+                           "description": "Why they are linked, or why the link is removed (required to confirm an undo)"},
             },
             "required": ["memory_id", "relation", "target_id"],
         },
@@ -589,8 +611,14 @@ class EngramMCPServer:
             result["evidence"] = attach_evidence(self.palace, result["new"]["id"], evidence, by="mcp")
         return result
 
-    def _tool_engram_link(self, memory_id, relation, target_id, reason="", undo=False):
+    def _tool_engram_link(self, memory_id, relation, target_id, reason="", undo=False, confirm=None):
+        from engram import guard
         from engram.relations import link_memories
+        if undo:
+            if guard.should_preview(self.cfg, confirm):
+                return guard.preview("remove link",
+                                     guard.preview_unlink(self.palace, memory_id, relation, target_id))
+            reason = guard.check_reason(self.cfg, confirm, reason)
         return link_memories(self.palace, memory_id, relation, target_id, reason=reason, by="mcp", undo=undo)
 
     def _tool_engram_source(self, memory_id, source, source_ref=""):
@@ -605,10 +633,14 @@ class EngramMCPServer:
         from engram.relations import check
         return check(self.palace, kg=self.kg)
 
-    def _tool_engram_supersede(self, old_id, new_id=None, reason="", undo=False):
+    def _tool_engram_supersede(self, old_id, new_id=None, reason="", undo=False, confirm=None):
+        from engram import guard
         from engram.lineage import Lineage, LineageError, supersede_memory
         if undo:
             drawer = self.palace.find_drawer(old_id) or self._missing(old_id)
+            if guard.should_preview(self.cfg, confirm):
+                return guard.preview("undo correction", guard.preview_restore(self.palace, drawer.id))
+            reason = guard.check_reason(self.cfg, confirm, reason)
             return {"restored": Lineage(self.palace.path).restore(drawer.id, reason=reason, by="mcp"),
                     "id": drawer.id, **Lineage(self.palace.path).status(drawer.id)}
         if not new_id:
@@ -651,8 +683,14 @@ class EngramMCPServer:
                         valid_until=valid_until, confidence=confidence, source="mcp")
         return t.to_dict()
 
-    def _tool_engram_kg_invalidate(self, subject, predicate, object, ended=None):
-        count = self.kg.invalidate(subject, predicate, object, ended=ended)
+    def _tool_engram_kg_invalidate(self, subject, predicate, object, ended=None, reason="", confirm=None):
+        from engram import guard
+        if guard.should_preview(self.cfg, confirm):
+            return guard.preview("invalidate knowledge-graph triples",
+                                 guard.preview_kg_invalidate(self.kg, subject, predicate, object, ended=ended))
+        reason = guard.check_reason(self.cfg, confirm, reason)
+        count = guard.invalidate_logged(self.kg, self.palace.path, subject, predicate, object, ended=ended,
+                                        reason=reason, by="mcp")
         return {"invalidated": count}
 
     def _tool_engram_kg_timeline(self, entity):
@@ -671,11 +709,17 @@ class EngramMCPServer:
                 return {**drawer.to_dict(), "trust": TrustResolver(self.palace).resolve(drawer.id)}
         return None
 
-    def _tool_engram_delete_drawer(self, wing, room, hall, drawer_id):
-        from engram.forget import forget
+    def _tool_engram_delete_drawer(self, wing, room, hall, drawer_id, reason="", confirm=None):
+        from engram import guard
+        from engram.forget import forget, plan
         if self.palace.get_drawer(wing, room, hall, drawer_id) is None:
             return {"deleted": False}
-        what = forget(self.palace, self.backend, drawer_id, by="mcp")  # keeps the correction chain whole
+        if guard.should_preview(self.cfg, confirm):
+            return guard.preview("delete memory", {
+                **plan(self.palace, drawer_id),
+                "note": "This cannot be undone, and backups exported earlier still contain it."})
+        reason = guard.check_reason(self.cfg, confirm, reason)
+        what = forget(self.palace, self.backend, drawer_id, by="mcp", reason=reason)  # keeps the chain whole
         return {"deleted": True, **what}
 
     def _tool_engram_create_wing(self, name, description=""):

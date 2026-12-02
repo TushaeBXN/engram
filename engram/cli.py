@@ -332,11 +332,13 @@ def cmd_kg_invalidate(
     predicate: str = typer.Argument(...),
     obj: str = typer.Argument(...),
     ended: Optional[str] = typer.Option(None, "--ended"),
+    reason: str = typer.Option("", "--reason", help="Why it ended (kept in the event log)."),
 ):
-    """Mark a triple as no longer valid."""
+    """Mark a triple as no longer valid. The change is logged."""
+    from engram.guard import invalidate_logged
     kg = _kg()
     try:
-        count = kg.invalidate(subject, predicate, obj, ended=ended)
+        count = invalidate_logged(kg, _palace().path, subject, predicate, obj, ended=ended, reason=reason, by="cli")
     except ValueError as exc:
         console.print(f"[red]Error:[/red] {exc}")
         raise typer.Exit(1)
@@ -588,6 +590,8 @@ def _describe_event(event: dict) -> str:
         text = f"source of {ids[0]} changed from {event.get('from') or 'none'} to {event.get('to')}"
         if event.get("ref"):
             text += f" ({event['ref']})"
+    elif kind == "unlinked" and len(ids) == 2:
+        text = f"{ids[0]} {event.get('relation', 'link')} {ids[1]} removed"
     elif kind == "forgotten" and ids:
         text = f"{ids[0]} deleted"
         if event.get("now_replaced_by"):
@@ -611,6 +615,7 @@ def _describe_event(event: dict) -> str:
 def cmd_forget(
     memory_id: str = typer.Argument(..., help="ID (or first 8+ characters) of the memory to delete."),
     yes: bool = typer.Option(False, "--yes", help="Actually delete it. Without this, only show what would happen."),
+    reason: str = typer.Option("", "--reason", help="Why (kept in the event log; the text is not)."),
 ):
     """Delete a memory for good, and clean every correction and evidence link that pointed at it."""
     from rich.markup import escape
@@ -637,7 +642,7 @@ def cmd_forget(
         console.print("\n[dim]Nothing was deleted. Add --yes to delete it. It can't be undone, and earlier "
                       "exports still contain it.[/dim]")
         return
-    _lineage_call(forget, palace, _backend(), memory_id, by="cli")
+    _lineage_call(forget, palace, _backend(), memory_id, by="cli", reason=reason)
     console.print(f"[green]✓[/green] Forgot {short_id(m['id'])}.")
 
 

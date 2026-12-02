@@ -89,7 +89,8 @@ def test_unknown_ids_are_refused_and_nothing_is_touched(server):
 def test_the_mcp_delete_tool_cleans_links_too(server):
     old = add(server, "We use SQLite.")
     new = server.dispatch("engram_correct", {"memory_id": old, "content": "We use PostgreSQL."})["new"]
-    out = server.dispatch("engram_delete_drawer", {"wing": "brian", "room": "pref", "hall": "facts", "drawer_id": new["id"]})
+    out = server.dispatch("engram_delete_drawer", {"wing": "brian", "room": "pref", "hall": "facts", "drawer_id": new["id"],
+                                               "confirm": True, "reason": "a test note"})
     assert out["deleted"] is True and Lineage(server.palace.path).links() == []
     assert [m["id"] for m in out["becomes_current_again"]] == [old]   # the agent is told what changed
     assert server.dispatch("engram_delete_drawer", {"wing": "brian", "room": "pref", "hall": "facts", "drawer_id": "nope"}) == {"deleted": False}
