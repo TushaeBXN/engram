@@ -74,6 +74,17 @@ class TrustResolver:
             self._drawers[memory_id] = drawer
         return self._drawers[memory_id]
 
+    def _deleted_evidence_for(self, memory_id: str) -> list[str]:
+        """IDs of evidence deleted while this memory had no other evidence to replace it."""
+        if not hasattr(self, "_evidence_deleted"):
+            from engram.lineage import events
+            self._evidence_deleted: dict[str, list[str]] = {}
+            for e in events(self.chateau.path):
+                if e.get("kind") == "evidence_deleted":
+                    for dep_id in e.get("ids", []):
+                        self._evidence_deleted.setdefault(dep_id, []).append(e["deleted"])
+        return self._evidence_deleted.get(memory_id, [])
+
     def basis(self, memory_id: str, _path: tuple = ()) -> dict:
         """What *memory_id* rests on: ``claim``, ``unsupported`` and ``stale`` (problems below it).
 
@@ -106,6 +117,11 @@ class TrustResolver:
             below = self.basis(target, _path + (memory_id,))
             stale += [f"{sid} → {problem}" for problem in below["stale"]]
             grounded = grounded or not below["unsupported"]
+        # When no evidence links remain, check the event log: if evidence was deleted and
+        # never replaced, the conclusion silently lost its basis.
+        if not links:
+            for deleted_id in self._deleted_evidence_for(memory_id):
+                stale.append(f"evidence {short_id(deleted_id)} was deleted")
         inferred = source == "inference" or any(lk["kind"] == "derived_from" for lk in links)
         if inferred:
             claim, unsupported = "inference", not grounded

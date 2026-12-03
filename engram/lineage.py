@@ -27,7 +27,8 @@ Rules that keep the history sound:
 * A dispute follows a correction: when a disputed memory is replaced, its
   replacement inherits the open dispute until someone resolves it.
 * History is never removed to change it. Undoing a correction, removing a
-  dispute, deleting a memory or changing a source appends an event to
+  dispute or an evidence link, deleting a memory, changing a source or
+  ending a knowledge-graph fact appends an event to
   ``<chateau>/lineage_events.jsonl`` (who, when, why); deleting the middle
   of a chain A -> B -> C links A to C instead of making A current again.
 """
@@ -323,31 +324,32 @@ class Lineage:
             self._write(links)
             return link, True
 
-    def forget(self, memory_id: str, by: str = "") -> int:
+    def forget(self, memory_id: str, by: str = "", **details) -> int:
         """Drop every link that mentions *memory_id* (the memory was deleted). Returns how many.
 
         The chain around it is kept whole: if it replaced A and was replaced
         by C, A is now replaced by C (A stays outdated). Only when it was the
         newest version do the memories it replaced become current again. The
-        deletion is logged either way.
+        deletion is logged either way, with *details* (reason, where it was
+        filed, ...) added to the event; never its text.
         """
         with self._locked():
             links = self.links()
             kept = [lk for lk in links if memory_id not in (lk["old"], lk["new"])]
             dropped = len(links) - len(kept)
-            if not dropped:
-                return 0
             successor = next((lk for lk in links if lk["kind"] == "supersedes" and lk["old"] == memory_id), None)
             predecessors = [lk for lk in links if lk["kind"] == "supersedes" and lk["new"] == memory_id]
-            if successor is not None:
-                for lk in predecessors:
-                    kept.append({**lk, "new": successor["new"], "spliced": memory_id})
-            validate_links(kept)
-            self._write(kept)
+            if dropped:
+                if successor is not None:
+                    for lk in predecessors:
+                        kept.append({**lk, "new": successor["new"], "spliced": memory_id})
+                validate_links(kept)
+                self._write(kept)
             _append_event(self.dir, {"kind": "forgotten", "ids": [memory_id] + [lk["old"] for lk in predecessors],
                                      **({"now_replaced_by": successor["new"]} if successor and predecessors else {}),
                                      **({"current_again": [lk["old"] for lk in predecessors]}
                                         if predecessors and successor is None else {}),
+                                     **{k: v for k, v in details.items() if v not in (None, "", [])},
                                      **({"by": by} if by else {})})
             return dropped
 

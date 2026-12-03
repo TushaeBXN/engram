@@ -150,7 +150,9 @@ def test_deleting_a_middle_correction_keeps_the_original_outdated(server):
     a = add(server, "Auth uses Passport.js sessions")
     b = correct(server, a, "Auth uses Lucia sessions")
     c = correct(server, b, "Auth uses Better-Auth sessions")
-    call(server, "engram_delete_drawer", wing="proj", room="infra", hall="facts", drawer_id=b)
+    call(server, "engram_delete_drawer", wing="proj", room="infra", hall="facts", drawer_id=b,
+         confirm=True, reason="duplicate")
+    assert call(server, "engram_get_drawer", drawer_id=b) is None
     hist = call(server, "engram_history", memory_id=a)
     assert hist["status"] == "superseded" and hist["current_id"] == c
     assert status(server, c) == "current"
@@ -159,7 +161,7 @@ def test_deleting_a_middle_correction_keeps_the_original_outdated(server):
 def test_undoing_a_correction_is_recorded_and_flags_the_conflict(server):
     a = add(server, "Deploys happen on Tuesdays")
     b = correct(server, a, "Deploys happen on Thursdays", reason="team decision")
-    call(server, "engram_supersede", old_id=a, undo=True, reason="the team reversed it")
+    call(server, "engram_supersede", old_id=a, undo=True, confirm=True, reason="the team reversed it")
     hist = call(server, "engram_history", memory_id=a)
     assert hist["status"] == "disputed" and b in hist["disputed_with"]
     assert any(e["kind"] == "restored" and e.get("reason") == "the team reversed it" for e in hist["events"])
@@ -171,7 +173,7 @@ def test_removing_a_dispute_is_recorded(server):
     b = add(server, "The SLA is 99.95 percent")
     call(server, "engram_dispute", id_a=a, id_b=b)
     call(server, "engram_link", memory_id=a, relation="contradicts", target_id=b, undo=True,
-         reason="both are right: different tiers")
+         confirm=True, reason="both are right: different tiers")
     events = call(server, "engram_history", memory_id=a)["events"]
     assert any(e["kind"] == "undisputed" and e.get("reason") == "both are right: different tiers" for e in events)
 
@@ -302,3 +304,29 @@ def test_cli_history_shows_logged_changes(engram_home):
     assert res.exit_code == 0, res.output
     assert "Changes" in res.output and "correction undone" in res.output
     assert "migration rolled back" in res.output
+
+
+def test_deleted_evidence_flagged_on_conclusion(server):
+    """A conclusion that rested on a memory gets NEEDS REVIEW when that evidence is deleted."""
+    evidence_id = call(server, "engram_add_memory",
+                       content="SQLite has no native full-text search.", wing="db", room="facts")["id"]
+    conclusion_id = call(server, "engram_add_memory",
+                         content="We use a keyword fallback because SQLite lacks FTS.",
+                         wing="db", room="decisions",
+                         based_on=[evidence_id])["id"]
+
+    # Looks fine before deletion
+    t = call(server, "engram_get_drawer", drawer_id=conclusion_id)["trust"]
+    assert t["usable_as_current_fact"] is True
+
+    # Delete the evidence (need wing/room/hall for the low-level delete tool)
+    ev_drawer = call(server, "engram_get_drawer", drawer_id=evidence_id)
+    call(server, "engram_delete_drawer",
+         wing=ev_drawer["wing"], room=ev_drawer["room"],
+         hall=ev_drawer["hall"], drawer_id=evidence_id,
+         confirm=True, reason="testing evidence deletion")
+
+    # Conclusion must now be flagged
+    t = call(server, "engram_get_drawer", drawer_id=conclusion_id)["trust"]
+    assert t["usable_as_current_fact"] is False, "conclusion should be NEEDS REVIEW after evidence deleted"
+    assert any("deleted" in w for w in t["warnings"]), f"expected 'deleted' warning, got: {t['warnings']}"

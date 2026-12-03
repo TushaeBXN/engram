@@ -50,9 +50,15 @@ def plan(chateau, memory_id: str) -> dict:
     }
 
 
-def forget(chateau, backend, memory_id: str, by: str = "") -> dict:
-    """Delete the memory and clean every link to it. Returns what :func:`plan` described."""
+def forget(chateau, backend, memory_id: str, by: str = "", reason: str = "") -> dict:
+    """Delete the memory and clean every link to it. Returns what :func:`plan` described.
+
+    The deletion is logged (who, why, where it was filed, what lost it as
+    evidence) in the château's event log; its text is not, so a memory
+    forgotten because it was private stays gone.
+    """
     from engram.indexing import unindex_drawer
+    from engram.lineage import record_event
 
     what = plan(chateau, memory_id)
     drawer = _resolve(chateau, memory_id)
@@ -60,8 +66,13 @@ def forget(chateau, backend, memory_id: str, by: str = "") -> dict:
     if not chateau.delete_drawer(drawer.wing, drawer.room, drawer.hall, drawer.id):
         raise LineageError(f"could not delete memory {drawer.id}")
     chateau.delete_drawer_by_id(drawer.id)               # a stray copy filed elsewhere, if any
-    Lineage(chateau.path).forget(drawer.id, by=by)
+    dependents = [m["id"] for m in what["memories_that_lose_it_as_evidence"]]
+    Lineage(chateau.path).forget(drawer.id, by=by, reason=reason, wing=drawer.wing, room=drawer.room,
+                                 hall=drawer.hall, was_evidence_for=dependents)
     Relations(chateau.path).forget(drawer.id)
+    if dependents:
+        record_event(chateau.path, "evidence_deleted", dependents,
+                     deleted=drawer.id, **({"by": by} if by else {}))
     prov = chateau.path / "provenance" / f"{drawer.id}.json"
     try:
         prov.unlink()

@@ -250,6 +250,8 @@ Each item in the MCP result's `possible_conflicts` has the `kind`, both sentence
 
 Similarity only picks which memories to look at; it never makes a conflict by itself. A memory that is merely similar, or adds detail ("… in Redis with a 30 minute expiry"), is not reported. The checks are plain word rules that run on your computer, with no model and no network, so they miss conflicts that need understanding (a different subject, "Maya owns it" vs "Soren owns it", or a switch that doesn't name the old value). Memories that have been replaced, and memories in other wings, are not checked. Nothing is linked until you or your agent act on it.
 
+**An agent can't erase history in one call.** The MCP tools that delete or undo something (`engram_delete_drawer`, `engram_supersede` or `engram_link` with `undo`, `engram_kg_invalidate`) first return a preview of exactly what would change, and change nothing. The agent applies it by calling again with `confirm: true` and a `reason`; a confirm without a reason is refused. Every such change, including ending a knowledge-graph fact and removing an evidence link, goes into the same log, with who did it and why (a deleted memory's text is not kept there, so forgetting something private still forgets it). Agents written for the old one-call behaviour can get it back with `"confirm_destructive": false` in the settings; their changes are still logged.
+
 ### Every memory arrives with its status
 
 Whatever reads memory (search, recall, fetching one memory by ID, room context, the wake-up note, replay), the memory comes with what Engram knows about how far to trust it. Text surfaces get a label:
@@ -459,7 +461,7 @@ engram wake-up [--wing W] [--rebuild]
 engram replay --room R [--wing W] [--type decision] [--since 2026-06-01] [--min-confidence 0.8]
 engram kg query "Kai" [--all]
 engram kg add "Kai" works_on "Orion" --from 2025-06-01
-engram kg invalidate "Kai" works_on "Orion" --ended 2026-03-01
+engram kg invalidate "Kai" works_on "Orion" --ended 2026-03-01 --reason "moved teams"   # logged
 engram kg timeline "auth-migration"
 engram graph [--wing W] [--output file.png]   # needs: pip install "engram-chateau[viz]"
 ```
@@ -476,7 +478,7 @@ engram correct <id> "text" --source primary --ref "cite" --based-on <evidence-id
 ### Deleting
 ```bash
 engram forget <id>                                     # show what deleting it would change
-engram forget <id> --yes                               # delete it, its search entries and every link to it
+engram forget <id> --yes [--reason R]                  # delete it, its search entries and every link to it
 ```
 Forgetting is for things that should never have been saved. A memory it replaced becomes current again, unless it was itself replaced: then the older memory is linked to the newer one and stays outdated, memories that rested on it lose that evidence (`engram check` lists any left with nothing behind them), and earlier exports still contain it. To change a memory without losing its history, use `engram correct` instead.
 
@@ -532,6 +534,7 @@ Everything works out of the box. If you want to tweak things, settings live in `
 | `hybrid_weight` | `0.3` | Boost for results sharing your exact words; `0` turns it off |
 | `temporal_weight` | `0.4` | Boost for memories near a time the question names; `0` turns it off |
 | `preference_summaries` | `true` | Index a short summary of preferences and concerns mentioned in passing |
+| `confirm_destructive` | `true` | MCP tools that delete or undo history only preview until called with `confirm: true` and a `reason`. `false` brings back one-call deletes for older agents (still logged) |
 | `l1_budget_tokens` | `120` | Size of the key-facts part of the wake-up note |
 | `rerank_top` | `20` | How many top results the reranker reorders |
 | `decay_factor` / `decay_max_days` | `0.005` / `90` | How much newer memories are favoured, and for how long |
@@ -602,6 +605,7 @@ L1 holds only facts usable as current facts, and L1 and L2 are rebuilt by themse
 | `engram/lineage.py` | Corrections: which memories are current, which were replaced, and why |
 | `engram/contradiction.py` | Save-time review: stored memories that make a competing claim (word rules, nothing linked) |
 | `engram/relations.py` | Evidence links, sources, `engram why` and `engram check` |
+| `engram/guard.py` | Destructive MCP tools: preview first, `confirm` and `reason`, every change logged |
 | `engram/server.py` | `engram serve`: the local web API and its request checks |
 | `engram/validate.py` | Checks tool arguments against each tool's schema (MCP and web) |
 | `engram/embedding.py` | Optional embedding server instead of the built-in model |

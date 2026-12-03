@@ -45,6 +45,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # Size of the "key facts" part of the wake-up note (engram wake-up), in
     # tokens (estimated as 4 characters each). Pinned facts first, then newest.
     "l1_budget_tokens": 120,
+    # MCP tools that delete or undo history (engram_delete_drawer, engram_supersede
+    # and engram_link with undo, engram_kg_invalidate) return a preview unless
+    # called with confirm=true and a reason (engram.guard). False: one call acts,
+    # as before 1.12; every change is still logged.
+    "confirm_destructive": True,
     "collection_name": "engram_drawers",
     "people_map": {},
 }
