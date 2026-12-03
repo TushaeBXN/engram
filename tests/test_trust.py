@@ -302,3 +302,28 @@ def test_cli_history_shows_logged_changes(engram_home):
     assert res.exit_code == 0, res.output
     assert "Changes" in res.output and "correction undone" in res.output
     assert "migration rolled back" in res.output
+
+
+def test_deleted_evidence_flagged_on_conclusion(server):
+    """A conclusion that rested on a memory gets NEEDS REVIEW when that evidence is deleted."""
+    evidence_id = call(server, "engram_add_memory",
+                       content="SQLite has no native full-text search.", wing="db", room="facts")["id"]
+    conclusion_id = call(server, "engram_add_memory",
+                         content="We use a keyword fallback because SQLite lacks FTS.",
+                         wing="db", room="decisions",
+                         based_on=[evidence_id])["id"]
+
+    # Looks fine before deletion
+    t = call(server, "engram_get_drawer", drawer_id=conclusion_id)["trust"]
+    assert t["usable_as_current_fact"] is True
+
+    # Delete the evidence (need wing/room/hall for the low-level delete tool)
+    ev_drawer = call(server, "engram_get_drawer", drawer_id=evidence_id)
+    call(server, "engram_delete_drawer",
+         wing=ev_drawer["wing"], room=ev_drawer["room"],
+         hall=ev_drawer["hall"], drawer_id=evidence_id)
+
+    # Conclusion must now be flagged
+    t = call(server, "engram_get_drawer", drawer_id=conclusion_id)["trust"]
+    assert t["usable_as_current_fact"] is False, "conclusion should be NEEDS REVIEW after evidence deleted"
+    assert any("deleted" in w for w in t["warnings"]), f"expected 'deleted' warning, got: {t['warnings']}"
