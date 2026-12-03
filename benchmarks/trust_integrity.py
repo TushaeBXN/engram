@@ -222,6 +222,13 @@ def sc_delete_mid_chain(c: Ctx):
     c.expect(b, "gone")
 
 
+def sc_delete_only_memory(c: Ctx):
+    only = c.add("only_memory")
+    yield
+    c.call("delete_drawer", wing=c.wing, room=c.room, hall="facts", drawer_id=only, confirm=True, reason="benchmark")
+    c.expect(only, "gone")
+
+
 def sc_delete_evidence(c: Ctx):
     e = c.add("evidence", source="primary")
     m = c.add("middle", based_on=[e])
@@ -262,6 +269,7 @@ SCENARIOS = {
     "dispute_then_correct": sc_dispute_then_correct, "unsupported_inference": sc_inference,
     "corrected_evidence_deep": sc_deep_evidence, "laundered_inference": sc_laundered,
     "supported_conclusion": sc_supported, "delete_mid_chain": sc_delete_mid_chain,
+    "delete_only_memory": sc_delete_only_memory,
     "delete_evidence": sc_delete_evidence,
     "kg_conflict": sc_kg_conflict, "kg_ended": sc_kg_ended, "kg_future": sc_kg_future,
 }

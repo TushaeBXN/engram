@@ -50,6 +50,11 @@ evidence remains, `engram why` and `engram check` list them, and conclusions
 above them follow. The note clears when the memory is given new evidence.
 Backups carry it.
 
+**A deleted memory no longer comes back from a room summary.** Deleting the
+only memory in a hall left that hall's closet in place, so `engram_load_room`
+kept delivering it (found by `benchmarks/trust_integrity.py`). Rebuilding a
+room now empties a closet whose hall has no memories left.
+
 **Correction history is kept.**
 
 - Undoing a correction (`engram supersede <id> --undo`) used to erase the link

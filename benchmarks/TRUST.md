@@ -166,12 +166,12 @@ overall. The release criterion for 1.12.0 is **0%**. A memory that is not delive
 shows how many were delivered. A delivery that is labelled with the *wrong* kind of warning is
 counted separately as `mislabelled` (none so far).
 
-**Scenarios** (15, each repeated for 6 topics, 205 memories and 36 knowledge-graph facts per
+**Scenarios** (16, each repeated for 6 topics, 211 memories and 36 knowledge-graph facts per
 run): a correction; chains of 3 to 5 corrections; an undone correction; a dispute; a dispute
 settled by replacing the loser; a dispute where one side is then corrected; an unsupported
 inference; a conclusion resting on evidence that was then corrected 1, 2, 3 and 4 links down;
 evidence that is downgraded to a guess (a conclusion above it becomes an inference); a conclusion
-with sound evidence (control); a deletion in the middle of a correction chain; a deletion of
+with sound evidence (control); a deletion in the middle of a correction chain; the only memory in its hall deleted (its room summary must not outlive it); a deletion of
 evidence a conclusion rested on (the leaf, or the middle link); and three knowledge-graph cases
 (two values active at once, a fact that ended, a fact not yet valid). Each scenario writes down
 the expected truth status of every memory itself, independently of Engram's resolver.
@@ -189,7 +189,7 @@ index, new knowledge graph), and every memory is read through the same tools aga
 "after backup" row is that second pass.
 
 **Guards against a vacuous 0%.** Reliable memories are read too: one delivered with a warning is a
-*false warning*, so labelling everything cannot pass (0 of 898 here). And `--break-trust` runs the
+*false warning*, so labelling everything cannot pass (0 of 901 here). And `--break-trust` runs the
 same reads with the trust layer switched off: every tool must then report failures (it reports
 100% on all seven), which shows the detector can see them.
 
@@ -205,15 +205,15 @@ suite).
 | Read tool | Unreliable memories delivered | Labelled | Silent | STFR |
 |---|---|---|---|---|
 | search | 260 | 260 | 0 | 0% |
-| recall | 95 | 95 | 0 | 0% |
+| recall | 96 | 96 | 0 | 0% |
 | get_drawer | 260 | 260 | 0 | 0% |
 | load_room | 164 | 164 | 0 | 0% |
 | wake_up | 0 | 0 | 0 | 0% (nothing unreliable delivered) |
 | replay | 520 | 520 | 0 | 0% |
 | kg_query | 24 | 24 | 0 | 0% |
-| **Overall** | **1,323** | **1,323** | **0** | **0.0%** |
+| **Overall** | **1,324** | **1,324** | **0** | **0.0%** |
 
-After a backup round trip alone: 0.0% (0 of 662). Mislabelled: 0. False warnings: 0 of 898. The wake-up
+After a backup round trip alone: 0.0% (0 of 662). Mislabelled: 0. False warnings: 0 of 901. The wake-up
 note holds back unreliable memories instead of labelling them, so it delivers none; `--break-trust`
 shows it would be caught if it did (it then reports failures on all seven tools).
 
@@ -224,6 +224,10 @@ it came back as ordinary memories, `usable_as_current_fact: true`, with nothing 
 gone. Deleting now logs `evidence_deleted` for each dependent (in `lineage_events.jsonl`, carried in
 backups); the trust resolver reports it as NEEDS REVIEW, here and in `engram why` / `engram check`,
 until the memory is given evidence again, even if other evidence remains.
+
+**A second find: a closet outliving its memory.** Deleting the only memory in a hall left that hall's room
+summary (closet) in place, so `load_room` kept delivering the deleted memory (12 deliveries, 0.9% overall, on
+the `delete_only_memory` scenario). `build_closets` now empties a closet whose hall has no memories left.
 
 **What this does not show.** The scenarios and their expected statuses are written by the project's
 author, so they are friendlier than real life; read 0% as "no regression on these cases", not as
