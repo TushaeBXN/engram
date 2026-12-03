@@ -554,11 +554,15 @@ def memory_history(chateau, memory_id: str) -> dict:
             "events": events(chateau.path, drawer.id)}
 
 
-def possible_updates(backend, chateau, drawer, n: int = 3, min_score: float = 0.35) -> list[dict]:
-    """Current memories in the same wing that look like earlier versions of *drawer*.
+UPDATE_MIN_SCORE = 0.35
 
-    A hint for the agent that saved it ("this may update memory X"); nothing
-    is linked until the agent calls supersede.
+
+def similar_current(backend, chateau, drawer, n: int = 3, min_score: float = UPDATE_MIN_SCORE) -> list[dict]:
+    """Up to *n* memories in *drawer*'s wing, close in meaning to it and not replaced.
+
+    Each is ``{id, text, room, timestamp, similarity}`` with the matched text
+    in full. Similarity is all this is: a pool of candidates for
+    :func:`possible_updates` and the contradiction review, never a finding.
     """
     from engram.indexing import drawer_id_of
 
@@ -576,8 +580,65 @@ def possible_updates(backend, chateau, drawer, n: int = 3, min_score: float = 0.
         if lineage.status(did)["status"] == "superseded":
             continue
         meta = hit.get("metadata") or {}
-        out.append({"id": did, "text": hit["text"][:300], "room": meta.get("room"),
+        out.append({"id": did, "text": hit["text"], "room": meta.get("room"),
                     "timestamp": meta.get("timestamp"), "similarity": round(hit.get("score", 0.0), 3)})
         if len(out) >= n:
             break
     return out
+
+
+def possible_updates(backend, chateau, drawer, n: int = 3, min_score: float = UPDATE_MIN_SCORE) -> list[dict]:
+    """Current memories in the same wing that look like earlier versions of *drawer*.
+
+    A hint for the agent that saved it ("this may update memory X"); nothing
+    is linked until the agent calls supersede.
+    """
+    return [{**c, "text": c["text"][:300]} for c in similar_current(backend, chateau, drawer, n, min_score)]
+
+
+def add_memory(chateau, backend, content: str, wing: str = "default", room: str = "general",
+               hall: str = "facts", pinned: bool = False, supersedes: Optional[str] = None,
+               reason: str = "", source: str = "", source_ref: str = "", based_on=None,
+               derived_from=None, by: str = "") -> dict:
+    """Save a new memory and review it against what is already stored.
+
+    Returns the memory plus ``possible_conflicts`` (existing memories that
+    make a competing claim, each with a suggested action) and, unless
+    *supersedes* is given, ``possible_updates``. Both are for the caller to
+    decide on; nothing is linked except what *supersedes*, *based_on* and
+    *derived_from* ask for.
+
+    All or nothing: everything that could be refused is checked first, and if
+    the *supersedes* link is refused the new memory is removed again.
+    """
+    from engram.chateau import Drawer
+    from engram.contradiction import review_new_memory
+    from engram.indexing import index_drawer, unindex_drawer
+    from engram.relations import attach_evidence, check_source, resolve_evidence
+
+    if supersedes:
+        _resolve(chateau, supersedes)
+    evidence = resolve_evidence(chateau, based_on, derived_from)
+    drawer = Drawer(content=content, wing=wing, room=room, hall=hall, pinned=pinned,
+                    source=check_source(source), source_ref=source_ref)
+    chateau.save_drawer(drawer)
+    index_drawer(backend, drawer.id, drawer.content, {
+        "wing": wing, "room": room, "hall": hall,
+        "timestamp": drawer.timestamp, "pinned": pinned,
+    })
+    result = drawer.to_dict()
+    if supersedes:
+        try:
+            result["supersedes"] = supersede_memory(chateau, supersedes, drawer.id,
+                                                    reason=reason, by=by)["link"]
+        except Exception:  # all or nothing: drop the new memory again
+            unindex_drawer(backend, drawer.id)
+            chateau.delete_drawer(wing, room, hall, drawer.id)
+            raise
+    review = review_new_memory(backend, chateau, drawer)
+    if not supersedes:
+        result["possible_updates"] = review["possible_updates"]
+    result["possible_conflicts"] = review["possible_conflicts"]
+    if evidence:
+        result["evidence"] = attach_evidence(chateau, drawer.id, evidence, by=by)
+    return result

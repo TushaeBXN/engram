@@ -57,6 +57,11 @@ If `engram_add_memory` returns `possible_updates`, one of those may be what
 you are replacing. If two memories conflict and it is unclear which is
 right, use `engram_dispute`.
 
+`engram_add_memory` also returns `possible_conflicts`: stored memories that
+make a competing claim, each with a `suggested_action` and the call for
+`correct`, `dispute` and `unrelated`. Engram has linked nothing. Read both
+sentences, decide, and make the call (or do nothing if they are unrelated).
+
 Deleting a memory (`engram_delete_drawer`), undoing a correction or removing a
 link (`undo` on `engram_supersede` or `engram_link`) and ending a
 knowledge-graph fact (`engram_kg_invalidate`) first return only a preview.

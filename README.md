@@ -226,6 +226,30 @@ $ engram search "which database does the app use"
 
 Engram never decides by itself that one note contradicts another. Deciding what is true is the job of whoever is using it. When Claude saves a memory, Engram points out existing memories it might update, and Claude decides.
 
+### Conflicts are caught when you save
+
+A conflict used to be known only if someone marked it. Now, when a memory is saved (`engram_add_memory`, or `engram add` on the command line), Engram checks the current memories in the same wing that are close in meaning and returns those that make a **competing claim** about the same subject:
+
+- the same subject with a **different value** ("stores sessions in Redis" / "… in Memcached"), or a stated change ("we migrated from SQLite to PostgreSQL", "replaced X with Y", "Y instead of X");
+- **opposite polarity** ("uses Stripe webhooks" / "does not use Stripe webhooks");
+- a **newer date** for the same fact ("as of March … 5 engineers" / "as of June … 8 engineers").
+
+```text
+$ engram add "The checkout service stores sessions in Memcached." --wing shop --room infra
+✓ Saved 99194af0 in shop/infra.
+
+1 possible conflict with stored memories. Nothing is linked; you decide.
+  0e24b2e1 different value: Same subject with a different value: Redis vs Memcached.
+    stored: The checkout service stores sessions in Redis.
+      correct               engram supersede 0e24b2e1 99194af0
+    → dispute (suggested)   engram link 99194af0 contradicts 0e24b2e1
+      unrelated             nothing to do
+```
+
+Each item in the MCP result's `possible_conflicts` has the `kind`, both sentences, the two `values`, a `why`, a `suggested_action` and the exact call for each choice: `correct` (the new memory replaces the old one: `engram_supersede`), `dispute` (both stand, marked as an open conflict: `engram_dispute`) or `unrelated` (both can be true; nothing to do). The suggestion is `correct` when the new memory says something changed ("now", "no longer", "moved to", "from … to") or carries a newer date, `unrelated` when it carries an older date or the statement usually holds several values ("uses", "likes", "supports"), and `dispute` otherwise.
+
+Similarity only picks which memories to look at; it never makes a conflict by itself. A memory that is merely similar, or adds detail ("… in Redis with a 30 minute expiry"), is not reported. The checks are plain word rules that run on your computer, with no model and no network, so they miss conflicts that need understanding (a different subject, "Maya owns it" vs "Soren owns it", or a switch that doesn't name the old value). Memories that have been replaced, and memories in other wings, are not checked. Nothing is linked until you or your agent act on it.
+
 **An agent can't erase history in one call.** The MCP tools that delete or undo something (`engram_delete_drawer`, `engram_supersede` or `engram_link` with `undo`, `engram_kg_invalidate`) first return a preview of exactly what would change, and change nothing. The agent applies it by calling again with `confirm: true` and a `reason`; a confirm without a reason is refused. Every such change, including ending a knowledge-graph fact and removing an evidence link, goes into the same log, with who did it and why (a deleted memory's text is not kept there, so forgetting something private still forgets it). Agents written for the old one-call behaviour can get it back with `"confirm_destructive": false` in the settings; their changes are still logged.
 
 ### Every memory arrives with its status
@@ -417,6 +441,7 @@ engram mine <dir> --since 2026-01-01           # skip older files
 engram mine <dir> --plugin obsidian            # also: notion, linear
 engram watch <dir> --wing myapp                # auto-save on change
 engram split <dir> [--dry-run]                 # split concatenated transcripts
+engram add "text" [--wing W] [--room R] [--json]  # save one memory; lists stored memories it may contradict
 engram remember-type "Prefer SQLite for local dev" preference --wing myapp
 engram remember-type --list                    # the 13 memory types
 ```
@@ -578,6 +603,7 @@ L1 holds only facts usable as current facts, and L1 and L2 are rebuilt by themse
 | `engram/reranker.py` | Optional local reranker (ONNX) |
 | `engram/miner.py`, `engram/convo_miner.py` | Saving files and conversations |
 | `engram/lineage.py` | Corrections: which memories are current, which were replaced, and why |
+| `engram/contradiction.py` | Save-time review: stored memories that make a competing claim (word rules, nothing linked) |
 | `engram/relations.py` | Evidence links, sources, `engram why` and `engram check` |
 | `engram/guard.py` | Destructive MCP tools: preview first, `confirm` and `reason`, every change logged |
 | `engram/server.py` | `engram serve`: the local web API and its request checks |
