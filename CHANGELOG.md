@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (planned 1.12.0: trust enforcement)
+## 1.12.0
 
 **Every memory now arrives with its truth status.** Before, search labelled
 corrected memories but other read paths did not: fetching a memory by ID,
@@ -99,6 +99,13 @@ such agents, set `"confirm_destructive": false` in `~/.engram/config.json`:
   inference, not as supported.
 - `engram check` also reports knowledge-graph facts with two current values,
   and inferences relabelled as a record with no reference.
+
+**A benchmark for it.** `benchmarks/trust_integrity.py` (Trust Integrity
+Benchmark) reads memories back through every read tool after corrections,
+disputes, inferences, deletions and a backup round trip, and counts a *silent
+trust failure* whenever an unreliable memory arrives without a label. It found
+the two deletion problems above; with them fixed the Silent Trust Failure Rate
+is 0% on all seven read tools (method and numbers: `benchmarks/TRUST.md`).
 
 **Smaller fixes**
 
