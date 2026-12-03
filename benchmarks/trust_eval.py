@@ -23,6 +23,10 @@
                 test only: for real recall numbers use longmemeval_bench.py and
                 locomo_bench.py.
 
+The end-to-end check that no read tool delivers an outdated, disputed or
+unsupported memory as fact lives in trust_integrity.py (Silent Trust Failure
+Rate); see TRUST.md.
+
 Everything is LLM-free and offline (after the embedding model is cached). The
 scenarios are written by the project's author, so they can be too friendly:
 read the numbers as a regression check, and add your own cases to
@@ -466,16 +470,23 @@ WORKERS = {"integrity": worker_integrity, "efficiency": worker_efficiency,
 # Runner
 # ---------------------------------------------------------------------------
 
-def run_part(name: str, backend: str, legacy_writes: bool) -> dict:
+def isolated_env(backend: str, **extra: str) -> tuple[str, dict]:
+    """A throwaway HOME and the environment to run an engram process in it.
+
+    Engram reads its home from HOME (not ENGRAM_HOME), so every benchmark
+    process gets its own. The downloaded embedding model is shared by
+    symlink instead of being fetched again. Shared with trust_integrity.py.
+    """
     home = tempfile.mkdtemp(prefix="engram-eval-")
-    # Share the downloaded embedding model instead of fetching it again for every part.
     real = Path(os.environ.get("EVAL_REAL_HOME") or Path.home()) / ".cache" / "chroma"
     real.mkdir(parents=True, exist_ok=True)
     (Path(home) / ".cache").mkdir()
     (Path(home) / ".cache" / "chroma").symlink_to(real)
-    env = {**os.environ, "HOME": home, "ENGRAM_VECTOR_BACKEND": backend, "PYTHONPATH": str(ROOT)}
-    if legacy_writes:
-        env["ENGRAM_EVAL_LEGACY_WRITES"] = "1"
+    return home, {**os.environ, "HOME": home, "ENGRAM_VECTOR_BACKEND": backend, "PYTHONPATH": str(ROOT), **extra}
+
+
+def run_part(name: str, backend: str, legacy_writes: bool) -> dict:
+    home, env = isolated_env(backend, **({"ENGRAM_EVAL_LEGACY_WRITES": "1"} if legacy_writes else {}))
     out = subprocess.run([sys.executable, __file__, "--worker", name], env=env, capture_output=True, text=True)
     if out.returncode:
         return {"error": (out.stderr or out.stdout).strip().splitlines()[-1] if (out.stderr or out.stdout) else "failed"}
