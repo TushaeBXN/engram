@@ -11,8 +11,10 @@ keeps the old memory as history, forgetting deletes it:
   current again; if it was the oldest, the memory that replaced it simply
   stops saying it replaced something. The deletion is logged;
 * every conflict mark and every evidence link in either direction. Memories
-  that rested on it are not deleted: they just lose that evidence, and
-  ``engram check`` will list them if they are now inferences with nothing behind them;
+  that rested on it are not deleted: they lose that link, the deletion is
+  logged for each of them (``evidence_deleted``), and they are reported as
+  NEEDS REVIEW, and listed by ``engram check``, until they are given evidence
+  again. An inference with nothing left behind it is also flagged as unsupported;
 * its provenance record.
 
 It does not touch backups you exported earlier, and a forgotten memory is not
@@ -61,7 +63,7 @@ def forget(chateau, backend, memory_id: str, by: str = "") -> dict:
         raise LineageError(f"could not delete memory {drawer.id}")
     chateau.delete_drawer_by_id(drawer.id)               # a stray copy filed elsewhere, if any
     Lineage(chateau.path).forget(drawer.id, by=by)
-    Relations(chateau.path).forget(drawer.id)
+    Relations(chateau.path).forget(drawer.id, by=by)
     prov = chateau.path / "provenance" / f"{drawer.id}.json"
     try:
         prov.unlink()

@@ -45,6 +45,8 @@ from engram.lineage import (
     _resolve,
     _summary,
     _write_atomic,
+    events,
+    record_event,
 )
 
 RELATIONS_FILE = "relations.json"
@@ -140,8 +142,15 @@ class Relations:
             self._write(kept)
             return True
 
-    def forget(self, memory_id: str) -> int:
-        """Drop every evidence link that mentions *memory_id* (the memory was deleted). Returns how many."""
+    def forget(self, memory_id: str, by: str = "") -> int:
+        """Drop every evidence link that mentions *memory_id* (the memory was deleted). Returns how many.
+
+        A memory that rested on it keeps no link, so the deletion is logged
+        for each one (``evidence_deleted``); the trust resolver reports it
+        as needing review until the memory is given evidence again.
+        """
+        for dependent in sorted({lk["from"] for lk in self.dependents(memory_id)}):
+            record_event(self.dir, "evidence_deleted", [dependent], deleted=memory_id, by=by)
         with _locked_dir(self.dir, RELATIONS_FILE):
             links = self.links()
             kept = [lk for lk in links if memory_id not in (lk["from"], lk["to"])]
@@ -337,6 +346,8 @@ def explain(chateau, memory_id: str, query: Optional[str] = None, searcher=None,
         "trust": resolver.resolve(drawer.id),
         "concerns": _concerns(memory, evidence, claim),
     }
+    for gone in resolver.deleted_evidence(drawer.id):
+        result["concerns"].append(f"evidence {gone[:8]} was deleted; check whether this still holds")
     if basis["laundered"]:
         result["concerns"].append("this rests only on inferences that have no evidence of their own")
     elif basis["unsupported"] and evidence:
@@ -419,6 +430,10 @@ def check(chateau, kg=None) -> dict:
                 "reason": lk.get("reason") or None, "since": lk["at"]})
     with_evidence = {lk["from"] for lk in rel.links()}
     for drawer in chateau.iter_drawers():
+        if lineage.status(drawer.id)["status"] != "superseded":
+            for gone in resolver.deleted_evidence(drawer.id):
+                report["stale_support"].append({"memory": _brief(chateau, lineage, drawer.id), "relation": "based_on",
+                                                "evidence": {"id": gone, "missing": True}, "problem": "deleted"})
         if drawer.source != "inference" and drawer.id not in with_evidence:
             continue  # recorded as given: nothing to follow
         if lineage.status(drawer.id)["status"] == "superseded":

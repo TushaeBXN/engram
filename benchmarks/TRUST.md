@@ -150,7 +150,7 @@ those scores are not held-out).
 ### 6. Trust integrity: the Silent Trust Failure Rate
 
 ```bash
-python benchmarks/trust_integrity.py                    # about 10 seconds; exit code 1 if any silent failure
+python benchmarks/trust_integrity.py                    # about 10 seconds; exit code 1 on any silent failure
 python benchmarks/trust_integrity.py --variants 2       # smaller
 python benchmarks/trust_integrity.py --json results.json
 python benchmarks/trust_integrity.py --break-trust      # sensitivity check (see below)
@@ -200,35 +200,31 @@ is a hash of every outcome (not of IDs or timestamps): two runs with the same se
 the same digest (checked by `tests/test_trust_integrity.py`, which also runs a small version in the
 suite).
 
-#### Results (Engram 1.11.0, commit 3f6c084, Python 3.12, sqlitevec, seed 20261202)
+#### Results (Engram 1.12.0 working tree on commit 3f6c084, Python 3.12, sqlitevec, seed 20261202)
 
 | Read tool | Unreliable memories delivered | Labelled | Silent | STFR |
 |---|---|---|---|---|
-| search | 260 | 242 | 18 | 6.9% |
-| recall | 95 | 91 | 4 | 4.2% |
-| get_drawer | 260 | 242 | 18 | 6.9% |
-| load_room | 164 | 146 | 18 | 11.0% |
-| wake_up | 27 | 0 | 27 | 100% (of 27) |
-| replay | 520 | 484 | 36 | 6.9% |
+| search | 260 | 260 | 0 | 0% |
+| recall | 95 | 95 | 0 | 0% |
+| get_drawer | 260 | 260 | 0 | 0% |
+| load_room | 164 | 164 | 0 | 0% |
+| wake_up | 0 | 0 | 0 | 0% (nothing unreliable delivered) |
+| replay | 520 | 520 | 0 | 0% |
 | kg_query | 24 | 24 | 0 | 0% |
-| **Overall** | **1,350** | **1,229** | **121** | **9.0%** |
+| **Overall** | **1,323** | **1,323** | **0** | **0.0%** |
 
-After a backup round trip alone: 8.3% (56 of 671). Mislabelled: 0. False warnings: 0 of 898.
+After a backup round trip alone: 0.0% (0 of 662). Mislabelled: 0. False warnings: 0 of 898. The wake-up
+note holds back unreliable memories instead of labelling them, so it delivers none; `--break-trust`
+shows it would be caught if it did (it then reports failures on all seven tools).
 
-**The criterion is not met, and all of it is one gap.** 14 of the 15 scenarios, including every
-correction, chain, undo, dispute, inference, corrected-evidence (up to 4 links down), mid-chain
-deletion and knowledge-graph case, have a silent failure rate of **0%** on every tool, before and
-after the backup round trip. The 121 failures all come from one scenario: *a conclusion whose
-evidence was deleted*. `engram forget` / `engram_delete_drawer` removes every evidence link to the
-deleted memory ("they just lose that evidence", see `engram/forget.py`), so the conclusions that
-rested on it come back as ordinary memories, `usable_as_current_fact: true`, with nothing to say
-their basis is gone; only an *inference* with nothing behind it is flagged. A fix has to leave a
-trace (for example, record the deletion in `lineage_events.jsonl` and have `TrustResolver` report
-"evidence deleted" as NEEDS REVIEW). Until then `tests/test_trust_integrity.py` lists the scenario in
-`KNOWN_GAPS`, so the suite stays green and fails the day the gap closes.
-
-The wake-up note's 100% is the same gap: it holds back outdated, disputed and unsupported memories
-(none of its 27 deliveries were of those) but nothing marks a conclusion with deleted evidence.
+**History: the first run found one gap.** On Engram 1.11.0 (commit 3f6c084) the same benchmark
+measured **9.0%** (121 of 1,350 deliveries), all from one scenario: *a conclusion whose evidence was
+deleted*. `engram forget` dropped every evidence link to the deleted memory, so the conclusions that
+rested on it came back as ordinary memories, `usable_as_current_fact: true`, with nothing to say their
+basis was gone. The fix logs the deletion for each dependent (`evidence_deleted` in
+`lineage_events.jsonl`, carried in backups); the trust resolver then reports it as NEEDS REVIEW, here
+and in `engram why` / `engram check`, until the memory is given evidence again. Run the benchmark on
+1.11.0 to see the 9.0%.
 
 **What this does not show.** The scenarios and their expected statuses are written by the project's
 author, so they are friendlier than real life; read 0% as "no regression on these cases", not as

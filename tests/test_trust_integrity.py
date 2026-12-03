@@ -2,8 +2,8 @@
 
 Runs a small version of ``benchmarks/trust_integrity.py`` (the real script, in
 throwaway home folders). The release criterion is a Silent Trust Failure Rate of
-0%; scenarios that still fail are listed in KNOWN_GAPS so the suite stays green
-while the gap is open, and fails the day it closes (remove it from the list).
+0%. Scenarios that still fail may be listed in KNOWN_GAPS so the suite stays green
+while a gap is open; the test fails the day one closes (remove it from the list).
 """
 
 import json
@@ -18,9 +18,8 @@ ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "benchmarks" / "trust_integrity.py"
 TOOLS = {"search", "recall", "get_drawer", "load_room", "wake_up", "replay", "kg_query"}
 
-# Open findings: memories that rested on evidence that was later deleted (engram forget /
-# engram_delete_drawer drops the evidence link, so nothing says the basis is gone).
-KNOWN_GAPS = {"delete_evidence"}
+# Open findings (scenario names). Empty: the deleted-evidence gap was closed in 1.12.0.
+KNOWN_GAPS: set[str] = set()
 
 
 def run(tmp_path, *extra, name="r.json"):
@@ -39,7 +38,10 @@ def result(tmp_path_factory):
 
 def test_every_read_tool_is_exercised_with_unreliable_memories(result):
     assert set(result["by_tool"]) == TOOLS
-    assert all(row["unreliable_delivered"] > 0 for row in result["by_tool"].values()), result["by_tool"]
+    # wake_up leaves unreliable memories out instead of labelling them, so it may deliver none;
+    # the --break-trust test below shows it would be caught if it did.
+    assert all(row["unreliable_delivered"] > 0 for tool, row in result["by_tool"].items() if tool != "wake_up"), \
+        result["by_tool"]
     assert result["after_backup_round_trip"]["unreliable_delivered"] > 0
 
 
@@ -48,6 +50,10 @@ def test_no_silent_trust_failure_outside_known_gaps(result):
     assert failing == KNOWN_GAPS, (
         f"scenarios with silent failures: {sorted(failing)}; if a known gap is closed, remove it from "
         f"KNOWN_GAPS, and if a new one appeared, that is a regression: {result['failures'][:5]}")
+
+
+def test_silent_trust_failure_rate_is_zero(result):
+    assert result["overall"]["silent"] == 0 or KNOWN_GAPS, result["failures"][:5]
 
 
 def test_reliable_memories_are_not_warned_about(result):

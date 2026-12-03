@@ -94,3 +94,60 @@ def test_the_mcp_delete_tool_cleans_links_too(server):
     assert [m["id"] for m in out["becomes_current_again"]] == [old]   # the agent is told what changed
     assert server.dispatch("engram_delete_drawer", {"wing": "brian", "room": "pref", "hall": "facts", "drawer_id": "nope"}) == {"deleted": False}
     json.dumps(out)
+
+
+# ---------------------------------------------------------------------------
+# A conclusion whose evidence was deleted says so (found by benchmarks/trust_integrity.py)
+# ---------------------------------------------------------------------------
+
+def _rested_on_deleted_evidence(server):
+    evidence = add(server, "The audit report says the vendor passed its 2026 security review.", source="primary")
+    middle = add(server, "The vendor is approved for customer data.", based_on=[evidence])
+    top = add(server, "We can onboard the vendor's EU customers.", based_on=[middle])
+    return evidence, middle, top
+
+
+def test_a_conclusion_whose_evidence_was_deleted_needs_review(server):
+    from engram.trust import TrustResolver
+    evidence, middle, top = _rested_on_deleted_evidence(server)
+    forget(server.palace, server.backend, evidence)
+    resolver = TrustResolver(server.palace)
+    for mid in (middle, top):                      # the direct dependent and the conclusion above it
+        t = resolver.resolve(mid)
+        assert t["usable_as_current_fact"] is False and "NEEDS REVIEW" in resolver.label(mid)
+        assert any("was deleted" in w for w in t["warnings"])
+    assert evidence[:8] in server.dispatch("engram_why", {"memory_id": middle})["concerns"][0]
+    flagged = {x["memory"]["id"] for x in check(server.palace)["stale_support"]}
+    assert middle in flagged and not check(server.palace)["ok"]
+
+
+def test_deleting_a_middle_link_flags_the_conclusion_above_it_but_not_the_evidence_below(server):
+    from engram.trust import TrustResolver
+    evidence, middle, top = _rested_on_deleted_evidence(server)
+    forget(server.palace, server.backend, middle)
+    resolver = TrustResolver(server.palace)
+    assert resolver.resolve(top)["usable_as_current_fact"] is False
+    assert resolver.resolve(evidence)["usable_as_current_fact"] is True
+
+
+def test_giving_the_conclusion_new_evidence_clears_the_note(server):
+    from engram.trust import TrustResolver
+    evidence, middle, top = _rested_on_deleted_evidence(server)
+    forget(server.palace, server.backend, evidence)
+    new = add(server, "The 2026 audit report was re-issued and confirms the review.", source="primary")
+    server.dispatch("engram_link", {"memory_id": middle, "relation": "based_on", "target_id": new})
+    resolver = TrustResolver(server.palace)
+    assert resolver.resolve(middle)["usable_as_current_fact"] is True
+    assert resolver.resolve(top)["usable_as_current_fact"] is True
+
+
+def test_the_note_survives_a_backup_round_trip(server, tmp_path):
+    from engram.backup import export_backup, import_backup
+    from engram.chateau import Chateau
+    from engram.trust import TrustResolver
+    evidence, middle, top = _rested_on_deleted_evidence(server)
+    forget(server.palace, server.backend, evidence)
+    export_backup(tmp_path / "b.json", server.palace)
+    fresh = Chateau(chateau_path=tmp_path / "fresh")
+    import_backup(tmp_path / "b.json", fresh)
+    assert TrustResolver(fresh).resolve(top)["usable_as_current_fact"] is False

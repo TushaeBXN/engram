@@ -24,7 +24,7 @@ import json
 from pathlib import Path
 from typing import Optional
 
-from engram.lineage import EVENTS_FILE, LINEAGE_FILE, Lineage, short_id
+from engram.lineage import EVENTS_FILE, LINEAGE_FILE, Lineage, events, short_id
 from engram.relations import RELATIONS_FILE, Relations
 
 
@@ -57,6 +57,26 @@ class TrustResolver:
         self._drawers: dict = {}
         self._paths: Optional[dict[str, Path]] = None
         self._basis: dict[str, dict] = {}
+        self._deleted: Optional[dict[str, list[str]]] = None
+
+    def deleted_evidence(self, memory_id: str) -> list[str]:
+        """IDs of evidence *memory_id* rested on that was deleted and not replaced since.
+
+        Deleting a memory drops every evidence link to it (``forget``), so the
+        links alone can't say a conclusion lost its basis; the event log does.
+        The note stands until the memory is given evidence again (a link added
+        after the deletion).
+        """
+        if self._deleted is None:
+            self._deleted = {}
+            for e in events(self.chateau.path):
+                if e.get("kind") == "evidence_deleted" and e.get("ids"):
+                    self._deleted.setdefault(e["ids"][0], []).append((e.get("at", ""), e.get("deleted", "")))
+        pending = self._deleted.get(memory_id, [])
+        if not pending:
+            return []
+        latest = max((lk.get("at", "") for lk in self.relations.evidence(memory_id)), default="")
+        return [gone for at, gone in pending if at >= latest]
 
     def _drawer(self, memory_id: str):
         if memory_id not in self._drawers:
@@ -106,6 +126,8 @@ class TrustResolver:
             below = self.basis(target, _path + (memory_id,))
             stale += [f"{sid} → {problem}" for problem in below["stale"]]
             grounded = grounded or not below["unsupported"]
+        for gone in self.deleted_evidence(memory_id):
+            stale.append(f"evidence {short_id(gone)} was deleted")
         inferred = source == "inference" or any(lk["kind"] == "derived_from" for lk in links)
         if inferred:
             claim, unsupported = "inference", not grounded

@@ -588,6 +588,8 @@ def _describe_event(event: dict) -> str:
         text = f"source of {ids[0]} changed from {event.get('from') or 'none'} to {event.get('to')}"
         if event.get("ref"):
             text += f" ({event['ref']})"
+    elif kind == "evidence_deleted" and ids:
+        text = f"evidence {short_id(event.get('deleted', ''))} deleted; {ids[0]} needs review"
     elif kind == "forgotten" and ids:
         text = f"{ids[0]} deleted"
         if event.get("now_replaced_by"):
