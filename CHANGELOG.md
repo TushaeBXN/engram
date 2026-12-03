@@ -40,6 +40,16 @@ a correction, dispute or evidence link changes. L1 keeps only facts usable as
 current facts, and room summaries leave out replaced memories and label the
 rest.
 
+**A conclusion whose evidence was deleted says so.** Deleting a memory
+(`engram forget`, `engram_delete_drawer`) dropped every evidence link to it,
+so conclusions that rested on it came back as ordinary memories with nothing
+to say their basis was gone (found by `benchmarks/trust_integrity.py`). The
+deletion is now logged for each of them (`evidence_deleted`), they are
+labelled `NEEDS REVIEW` with `usable_as_current_fact` false, even when other
+evidence remains, `engram why` and `engram check` list them, and conclusions
+above them follow. The note clears when the memory is given new evidence.
+Backups carry it.
+
 **Correction history is kept.**
 
 - Undoing a correction (`engram supersede <id> --undo`) used to erase the link

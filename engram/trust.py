@@ -74,16 +74,26 @@ class TrustResolver:
             self._drawers[memory_id] = drawer
         return self._drawers[memory_id]
 
-    def _deleted_evidence_for(self, memory_id: str) -> list[str]:
-        """IDs of evidence deleted while this memory had no other evidence to replace it."""
+    def deleted_evidence(self, memory_id: str) -> list[str]:
+        """IDs of evidence *memory_id* rested on that was deleted and not made up for since.
+
+        Deleting a memory drops every evidence link to it, so the links alone
+        can't say a conclusion lost its basis; the ``evidence_deleted`` events
+        in the log do. The note stands, even if other evidence remains, until
+        the memory is given evidence again (a link added after the deletion).
+        """
         if not hasattr(self, "_evidence_deleted"):
             from engram.lineage import events
-            self._evidence_deleted: dict[str, list[str]] = {}
+            self._evidence_deleted: dict[str, list[tuple[str, str]]] = {}
             for e in events(self.chateau.path):
                 if e.get("kind") == "evidence_deleted":
                     for dep_id in e.get("ids", []):
-                        self._evidence_deleted.setdefault(dep_id, []).append(e["deleted"])
-        return self._evidence_deleted.get(memory_id, [])
+                        self._evidence_deleted.setdefault(dep_id, []).append((e.get("at", ""), e["deleted"]))
+        pending = self._evidence_deleted.get(memory_id, [])
+        if not pending:
+            return []
+        latest = max((lk.get("at", "") for lk in self.relations.evidence(memory_id)), default="")
+        return [gone for at, gone in pending if at >= latest]
 
     def basis(self, memory_id: str, _path: tuple = ()) -> dict:
         """What *memory_id* rests on: ``claim``, ``unsupported`` and ``stale`` (problems below it).
@@ -117,11 +127,8 @@ class TrustResolver:
             below = self.basis(target, _path + (memory_id,))
             stale += [f"{sid} → {problem}" for problem in below["stale"]]
             grounded = grounded or not below["unsupported"]
-        # When no evidence links remain, check the event log: if evidence was deleted and
-        # never replaced, the conclusion silently lost its basis.
-        if not links:
-            for deleted_id in self._deleted_evidence_for(memory_id):
-                stale.append(f"evidence {short_id(deleted_id)} was deleted")
+        for deleted_id in self.deleted_evidence(memory_id):
+            stale.append(f"evidence {short_id(deleted_id)} was deleted")
         inferred = source == "inference" or any(lk["kind"] == "derived_from" for lk in links)
         if inferred:
             claim, unsupported = "inference", not grounded

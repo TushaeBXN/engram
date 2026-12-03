@@ -11,8 +11,10 @@ keeps the old memory as history, forgetting deletes it:
   current again; if it was the oldest, the memory that replaced it simply
   stops saying it replaced something. The deletion is logged;
 * every conflict mark and every evidence link in either direction. Memories
-  that rested on it are not deleted: they just lose that evidence, and
-  ``engram check`` will list them if they are now inferences with nothing behind them;
+  that rested on it are not deleted: they lose that link, the deletion is
+  logged (``evidence_deleted``), and they are reported as NEEDS REVIEW, and
+  listed by ``engram check``, until they are given evidence again. An inference
+  with nothing left behind it is also flagged as unsupported;
 * its provenance record.
 
 It does not touch backups you exported earlier, and a forgotten memory is not

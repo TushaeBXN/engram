@@ -36,7 +36,7 @@
 |---|---|
 | `drawers` | Every memory exactly as stored on disk, including fields a newer Engram may add (since 1.9, `source` and `source_ref`, written only when set). IDs and timestamps are kept, so lineage links and provenance still match after a restore. |
 | `lineage` | The correction ledger (`lineage.json`): `supersedes` links (`new` replaced `old`) and `disputes` links (two memories conflict, undecided). |
-| `lineage_events` | The change log (`lineage_events.jsonl`, added in 1.12), oldest first: corrections undone (`restored`), disputes removed (`undisputed`), sources changed (`source_changed`) and deletions that touched the ledger (`forgotten`), each with its time, the memory IDs and any reason. On import, events the château already holds are skipped. Missing in older backups, which import fine. |
+| `lineage_events` | The change log (`lineage_events.jsonl`, added in 1.12), oldest first: corrections undone (`restored`), disputes removed (`undisputed`), sources changed (`source_changed`) deletions that touched the ledger (`forgotten`) and memories that lost evidence to a deletion (`evidence_deleted`), each with its time, the memory IDs and any reason. On import, events the château already holds are skipped. Missing in older backups, which import fine. |
 | `relations` | The evidence ledger (`relations.json`, added in 1.9): `based_on` links (`to` is evidence for `from`) and `derived_from` links (`from` was inferred from `to`). Missing in older backups, which import fine. |
 | `wings`, `rooms`, `closets`, `tunnels` | The château's structure and short summaries. |
 | `provenance` | Provenance records, if any were made. |
