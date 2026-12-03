@@ -152,3 +152,17 @@ def test_the_note_survives_a_backup_round_trip(server, tmp_path):
     fresh = Chateau(chateau_path=tmp_path / "fresh")
     import_backup(tmp_path / "b.json", fresh)
     assert TrustResolver(fresh).resolve(top)["usable_as_current_fact"] is False
+
+
+# ---------------------------------------------------------------------------
+# A closet cannot outlive the memories it summarised
+# ---------------------------------------------------------------------------
+
+def test_deleting_the_only_memory_in_a_hall_empties_its_closet(server):
+    mid = add(server, "The staging password is kept in the shared vault under ZEBRA77.")
+    server.dispatch("engram_audit", {"fix": True})                        # builds the room's closets
+    assert "zebra77" in server.dispatch("engram_load_room", {"wing": "brian", "room": "pref"}).lower()
+    forget(server.palace, server.backend, mid)
+    room = server.dispatch("engram_load_room", {"wing": "brian", "room": "pref"}).lower()
+    assert "zebra77" not in room
+    assert "zebra77" not in server.dispatch("engram_wake_up", {"rebuild_l1": True}).lower()

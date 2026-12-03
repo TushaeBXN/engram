@@ -48,8 +48,8 @@ def build_closets(palace: Chateau, wing: str, room: str, limit: int = CLOSET_DRA
     Memories replaced by a correction are left out (they are history, and a
     closet has no room to say so). Disputed memories, unsupported inferences
     and memories whose evidence changed keep their label. Newest first, at
-    most *limit* per hall. A hall whose memories are all outdated gets an
-    empty closet, so an older closet can't linger.
+    most *limit* per hall. A hall whose memories are all outdated, or all
+    deleted, gets an empty closet, so an older closet can't linger.
     """
     from engram.chateau import Closet
     from engram.trust import TrustResolver
@@ -59,6 +59,11 @@ def build_closets(palace: Chateau, wing: str, room: str, limit: int = CLOSET_DRA
     for hall in HALL_TYPES:
         drawers = list(palace.iter_drawers(wing=wing, room=room, hall=hall))
         if not drawers:
+            # Every memory in this hall is gone: empty a closet that is still there, so it
+            # cannot outlive the memories it summarised.
+            if palace.closet_path(wing, room, hall).exists():
+                palace.save_closet(Closet(content="", wing=wing, room=room, hall=hall))
+                written += 1
             continue
         drawers.sort(key=lambda d: d.timestamp, reverse=True)
         lines = [_closet_line(d, resolver) for d in drawers
