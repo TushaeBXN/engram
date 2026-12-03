@@ -26,8 +26,6 @@ class ChromaDBBackend(VectorBackend):
         collection_name: str = "engram_drawers",
         persist_directory: str | Path = "~/.engram/chroma_db",
     ) -> None:
-        import chromadb  # imported here — no network call at import time
-
         from engram import config, embedding
 
         # An embedding server from config gets its own collection, so the
