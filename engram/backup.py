@@ -253,7 +253,7 @@ def plan_import(data: dict, chateau: Chateau, overwrite: bool = False) -> dict:
             have_rel.add(key)
     merged_rel = current_rel + new_rel
     try:
-        validate_relations(merged_rel, known_ids=set(existing) | seen)
+        validate_relations(merged_rel, known_ids=set(existing) | seen, allow_orphan_targets=True)
     except LineageError as exc:
         problems.append(f"evidence links: {exc}")
 

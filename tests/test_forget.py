@@ -54,8 +54,14 @@ def test_forgetting_evidence_leaves_dependents_and_check_lists_the_orphans(serve
     what = plan(server.palace, evidence)
     assert [m["id"] for m in what["memories_that_lose_it_as_evidence"]] == [view]
     forget(server.palace, server.backend, evidence)
-    assert server.palace.find_drawer(view) is not None and Relations(server.palace.path).links() == []
-    assert [m["id"] for m in check(server.palace)["unsupported_inferences"]] == [view]
+    assert server.palace.find_drawer(view) is not None
+    # Orphan link is kept so TrustResolver detects missing evidence from the drawer index,
+    # not the event log — fail-safe rather than fail-open.
+    links = Relations(server.palace.path).links()
+    assert len(links) == 1 and links[0]["from"] == view and links[0]["to"] == evidence
+    rpt = check(server.palace)
+    assert any(m["memory"]["id"] == view for m in rpt["stale_support"])
+    assert [m["id"] for m in rpt["unsupported_inferences"]] == [view]
 
 
 def test_conflict_marks_and_provenance_go_too(server):
