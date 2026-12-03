@@ -386,3 +386,58 @@ def test_a_malformed_event_rejects_the_backup(tmp_path):
     with pytest.raises(BackupError, match="event"):
         import_backup(data, target)
     assert list(target.iter_drawers()) == []
+
+
+# ---------------------------------------------------------------------------
+# Orphan-evidence backup round trip (reviewer's post-PR #62 recommendation)
+# ---------------------------------------------------------------------------
+
+def test_orphan_evidence_survives_backup_round_trip(engram_home, tmp_path):
+    """Export a store with orphan evidence, import it, verify identical trust decisions.
+
+    After evidence is deleted the orphan {from: conclusion, to: deleted} link
+    stays in relations.json. A backup must carry that link to the destination
+    château, and trust decisions there must match the source (NEEDS REVIEW).
+    """
+    from engram.backends import get_backend
+    from engram.forget import forget
+    from engram.relations import Relations
+    from engram.trust import TrustResolver
+
+    server = EngramMCPServer()
+
+    evidence_id = call(server, "engram_add_memory",
+                       content="RFC 9110 specifies the HTTP semantics standard.", wing="refs", room="docs")["id"]
+    conclusion_id = call(server, "engram_add_memory",
+                         content="Our API must follow RFC 9110 for HTTP method semantics.",
+                         wing="refs", room="decisions", based_on=[evidence_id])["id"]
+
+    # Delete the evidence — orphan link remains
+    forget(server.palace, server.backend, evidence_id, reason="round-trip test")
+
+    source_trust = TrustResolver(server.palace).resolve(conclusion_id)
+    assert source_trust["usable_as_current_fact"] is False, "source must be NEEDS REVIEW before export"
+
+    # Verify the orphan link is in the source's relations
+    links = Relations(server.palace.path).links()
+    assert any(lk["from"] == conclusion_id and lk["to"] == evidence_id for lk in links), \
+        "orphan link must be in relations before export"
+
+    # Export and import into a fresh château
+    backup = tmp_path / "orphan_backup.json.gz"
+    export_backup(backup, server.palace)
+
+    fresh = Chateau(chateau_path=tmp_path / "fresh")
+    backend = get_backend("sqlitevec", db_path=tmp_path / "fresh.db")
+    report = import_backup(backup, fresh, backend=backend)
+    assert report["drawers_added"] == 1  # only the conclusion (evidence was deleted)
+
+    # Orphan link must survive import
+    fresh_links = Relations(fresh.path).links()
+    assert any(lk["from"] == conclusion_id and lk["to"] == evidence_id for lk in fresh_links), \
+        "orphan link must be preserved in the imported château"
+
+    # Trust decision must be identical
+    fresh_trust = TrustResolver(fresh).resolve(conclusion_id)
+    assert fresh_trust["usable_as_current_fact"] is False, "imported trust must match source: NEEDS REVIEW"
+    assert fresh_trust["warnings"], "imported conclusion must carry the NEEDS REVIEW warning"

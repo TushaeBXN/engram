@@ -10,11 +10,13 @@ keeps the old memory as history, forgetting deletes it:
   Only if it was the newest version does the memory it replaced become
   current again; if it was the oldest, the memory that replaced it simply
   stops saying it replaced something. The deletion is logged;
-* every conflict mark and every evidence link in either direction. Memories
-  that rested on it are not deleted: they lose that link, the deletion is
-  logged (``evidence_deleted``), and they are reported as NEEDS REVIEW, and
-  listed by ``engram check``, until they are given evidence again. An inference
-  with nothing left behind it is also flagged as unsupported;
+* every conflict mark and every evidence link *from* it (links where it is the
+  conclusion). Links where it was the evidence target are kept as orphan links
+  so that :class:`~engram.trust.TrustResolver` can detect the missing evidence
+  directly from the drawer index — no event-log entry needed. Memories that
+  rested on it are reported as NEEDS REVIEW, and listed by ``engram check``,
+  until they are given new evidence. An inference with nothing left behind it
+  is also flagged as unsupported;
 * its provenance record.
 
 It does not touch backups you exported earlier, and a forgotten memory is not
@@ -60,21 +62,16 @@ def forget(chateau, backend, memory_id: str, by: str = "", reason: str = "") -> 
     forgotten because it was private stays gone.
     """
     from engram.indexing import unindex_drawer
-    from engram.lineage import record_event
-
     what = plan(chateau, memory_id)
     drawer = _resolve(chateau, memory_id)
     unindex_drawer(backend, drawer.id)
     if not chateau.delete_drawer(drawer.wing, drawer.room, drawer.hall, drawer.id):
         raise LineageError(f"could not delete memory {drawer.id}")
     chateau.delete_drawer_by_id(drawer.id)               # a stray copy filed elsewhere, if any
-    dependents = [m["id"] for m in what["memories_that_lose_it_as_evidence"]]
     Lineage(chateau.path).forget(drawer.id, by=by, reason=reason, wing=drawer.wing, room=drawer.room,
-                                 hall=drawer.hall, was_evidence_for=dependents)
+                                 hall=drawer.hall,
+                                 was_evidence_for=[m["id"] for m in what["memories_that_lose_it_as_evidence"]])
     Relations(chateau.path).forget(drawer.id)
-    if dependents:
-        record_event(chateau.path, "evidence_deleted", dependents,
-                     deleted=drawer.id, **({"by": by} if by else {}))
     prov = chateau.path / "provenance" / f"{drawer.id}.json"
     try:
         prov.unlink()

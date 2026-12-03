@@ -74,26 +74,20 @@ class TrustResolver:
             self._drawers[memory_id] = drawer
         return self._drawers[memory_id]
 
-    def deleted_evidence(self, memory_id: str) -> list[str]:
-        """IDs of evidence *memory_id* rested on that was deleted and not made up for since.
+    def _deletion_time(self, memory_id: str) -> str:
+        """ISO timestamp when *memory_id* was intentionally deleted, or "" if unknown.
 
-        Deleting a memory drops every evidence link to it, so the links alone
-        can't say a conclusion lost its basis; the ``evidence_deleted`` events
-        in the log do. The note stands, even if other evidence remains, until
-        the memory is given evidence again (a link added after the deletion).
+        Uses the ``forgotten`` event written by ``Lineage.forget()``, which is
+        always present for deliberate deletions. Absent means corruption or an
+        incomplete restore — the caller should stay conservative and flag.
         """
-        if not hasattr(self, "_evidence_deleted"):
+        if not hasattr(self, "_forgotten_at"):
             from engram.lineage import events
-            self._evidence_deleted: dict[str, list[tuple[str, str]]] = {}
-            for e in events(self.chateau.path):
-                if e.get("kind") == "evidence_deleted":
-                    for dep_id in e.get("ids", []):
-                        self._evidence_deleted.setdefault(dep_id, []).append((e.get("at", ""), e["deleted"]))
-        pending = self._evidence_deleted.get(memory_id, [])
-        if not pending:
-            return []
-        latest = max((lk.get("at", "") for lk in self.relations.evidence(memory_id)), default="")
-        return [gone for at, gone in pending if at >= latest]
+            self._forgotten_at: dict[str, str] = {
+                e["ids"][0]: e.get("at", "")
+                for e in events(self.chateau.path)
+                if e.get("kind") == "forgotten" and e.get("ids")}
+        return self._forgotten_at.get(memory_id, "")
 
     def basis(self, memory_id: str, _path: tuple = ()) -> dict:
         """What *memory_id* rests on: ``claim``, ``unsupported`` and ``stale`` (problems below it).
@@ -115,7 +109,19 @@ class TrustResolver:
             target = lk["to"]
             sid = short_id(target)
             if self._drawer(target) is None:
-                stale.append(f"evidence {sid} no longer exists")
+                # Orphan link: the evidence was deleted. Use the forgotten event to tell
+                # intentional deletion from corruption, and suppress the warning only when
+                # newer sound evidence was deliberately added after the deletion.
+                deletion_time = self._deletion_time(target)
+                if deletion_time:
+                    newer_sound = any(
+                        lk2.get("at", "") > deletion_time and lk2["to"] != target
+                        and self._drawer(lk2["to"]) is not None
+                        for lk2 in links)
+                    if not newer_sound:
+                        stale.append(f"evidence {sid} was deleted")
+                else:
+                    stale.append(f"evidence {sid} no longer exists")  # unknown: conservative
                 continue
             info = self.lineage.status(target)
             if info["status"] == "superseded":
@@ -127,8 +133,6 @@ class TrustResolver:
             below = self.basis(target, _path + (memory_id,))
             stale += [f"{sid} → {problem}" for problem in below["stale"]]
             grounded = grounded or not below["unsupported"]
-        for deleted_id in self.deleted_evidence(memory_id):
-            stale.append(f"evidence {short_id(deleted_id)} was deleted")
         inferred = source == "inference" or any(lk["kind"] == "derived_from" for lk in links)
         if inferred:
             claim, unsupported = "inference", not grounded

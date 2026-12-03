@@ -330,3 +330,90 @@ def test_deleted_evidence_flagged_on_conclusion(server):
     t = call(server, "engram_get_drawer", drawer_id=conclusion_id)["trust"]
     assert t["usable_as_current_fact"] is False, "conclusion should be NEEDS REVIEW after evidence deleted"
     assert any("deleted" in w for w in t["warnings"]), f"expected 'deleted' warning, got: {t['warnings']}"
+
+
+# ---------------------------------------------------------------------------
+# Adversarial orphan-evidence cases (reviewer's post-PR #62 recommendations)
+# ---------------------------------------------------------------------------
+
+def test_multi_level_orphan_propagation(server):
+    """A → B → C. Delete C. Both B and A must require review (not just the direct dependent)."""
+    from engram.trust import TrustResolver
+    c_id = add(server, "SQLite supports up to 2 GB of data per row.")
+    b_id = add(server, "Our current dataset fits comfortably in SQLite.", based_on=[c_id])
+    a_id = add(server, "We can ship to customers using our current SQLite setup.", based_on=[b_id])
+
+    # All trusted before deletion
+    resolver = TrustResolver(server.palace)
+    for mid in (c_id, b_id, a_id):
+        assert resolver.resolve(mid)["usable_as_current_fact"] is True
+
+    # Delete the bottom-level evidence C
+    c_drawer = call(server, "engram_get_drawer", drawer_id=c_id)
+    call(server, "engram_delete_drawer", wing=c_drawer["wing"], room=c_drawer["room"],
+         hall=c_drawer["hall"], drawer_id=c_id, confirm=True, reason="adversarial test")
+
+    # Both B and A must now require review
+    resolver2 = TrustResolver(server.palace)
+    for mid in (b_id, a_id):
+        t = resolver2.resolve(mid)
+        assert t["usable_as_current_fact"] is False, f"{mid[:8]} should be NEEDS REVIEW"
+        assert t["warnings"], f"{mid[:8]} should have at least one warning"
+
+
+def test_event_log_destruction_does_not_restore_trust(server):
+    """Corrupting the event log must not make a conclusion appear trustworthy again.
+
+    The orphan link remains in relations.json regardless of the event log, so
+    TrustResolver still detects the missing evidence from the drawer index.
+    """
+    from engram.lineage import EVENTS_FILE
+    from engram.trust import TrustResolver
+
+    b_id = add(server, "The EU AI Act was signed on 13 June 2024.", source="primary")
+    a_id = add(server, "We must comply with EU AI Act high-risk provisions.", based_on=[b_id])
+
+    b_drawer = call(server, "engram_get_drawer", drawer_id=b_id)
+    call(server, "engram_delete_drawer", wing=b_drawer["wing"], room=b_drawer["room"],
+         hall=b_drawer["hall"], drawer_id=b_id, confirm=True, reason="adversarial test")
+
+    # Destroy the event log entirely
+    events_file = server.palace.path / EVENTS_FILE
+    events_file.write_text("")  # truncate to empty
+
+    # Trust must still be flagged: missing drawer detected via orphan link, not event log
+    t = TrustResolver(server.palace).resolve(a_id)
+    assert t["usable_as_current_fact"] is False, "trust must not be restored when event log is destroyed"
+    assert t["warnings"], "NEEDS REVIEW warning must survive event log destruction"
+
+
+def test_evidence_restoration_repairs_trust(server):
+    """Re-creating deleted evidence with its original identity must restore trust.
+
+    After deletion the orphan link marks the conclusion NEEDS REVIEW. If the
+    evidence drawer is later restored (same ID, same path), the orphan link
+    becomes a live link again and trust should be restored.
+    """
+    from engram.trust import TrustResolver
+
+    # Grab the full Drawer object before forgetting it so we can restore it
+    b_id = add(server, "The load balancer passes X-Request-Id headers to every service.")
+    a_id = add(server, "Services can correlate logs using the X-Request-Id header.", based_on=[b_id])
+
+    b_drawer_obj = server.palace.find_drawer(b_id)
+
+    b_drawer = call(server, "engram_get_drawer", drawer_id=b_id)
+    call(server, "engram_delete_drawer", wing=b_drawer["wing"], room=b_drawer["room"],
+         hall=b_drawer["hall"], drawer_id=b_id, confirm=True, reason="adversarial test")
+
+    # Confirm it's flagged
+    assert TrustResolver(server.palace).resolve(a_id)["usable_as_current_fact"] is False
+
+    # Restore B by re-creating its drawer file at the original location
+    server.palace.save_drawer(b_drawer_obj)
+
+    # Trust must be restored: the orphan link is now a live link again
+    t = TrustResolver(server.palace).resolve(a_id)
+    assert t["usable_as_current_fact"] is True, "trust must be restored when missing evidence is re-created"
+    assert not any("deleted" in w or "no longer exists" in w for w in t["warnings"]), \
+        f"unexpected warnings after restoration: {t['warnings']}"

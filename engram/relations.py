@@ -61,8 +61,14 @@ SOURCE_LABELS = {
 }
 
 
-def validate_relations(links: list[dict], known_ids: Optional[set] = None) -> None:
-    """Raise :class:`LineageError` unless *links* are well formed and evidence never loops."""
+def validate_relations(links: list[dict], known_ids: Optional[set] = None,
+                       allow_orphan_targets: bool = False) -> None:
+    """Raise :class:`LineageError` unless *links* are well formed and evidence never loops.
+
+    When *allow_orphan_targets* is True, links whose ``to`` is not in *known_ids* are accepted:
+    they are intentionally-deleted evidence that TrustResolver reads as a missing drawer.
+    Only pass this flag in the backup-import path; normal writes never need it.
+    """
     edges: dict[str, set] = {}
     for link in links:
         kind, frm, to = link.get("kind"), link.get("from"), link.get("to")
@@ -71,9 +77,10 @@ def validate_relations(links: list[dict], known_ids: Optional[set] = None) -> No
         if frm == to:
             raise LineageError(f"memory {frm} cannot rest on itself")
         if known_ids is not None:
-            for mid in (frm, to):
-                if mid not in known_ids:
-                    raise LineageError(f"relation refers to unknown memory {mid}")
+            if frm not in known_ids:
+                raise LineageError(f"relation refers to unknown memory {frm}")
+            if not allow_orphan_targets and to not in known_ids:
+                raise LineageError(f"relation refers to unknown memory {to}")
         edges.setdefault(frm, set()).add(to)
     for start in edges:  # circular evidence: A rests on B rests on ... A
         stack, seen = list(edges[start]), set()
@@ -141,10 +148,12 @@ class Relations:
             return True
 
     def forget(self, memory_id: str) -> int:
-        """Drop every evidence link that mentions *memory_id* (the memory was deleted). Returns how many."""
+        """Drop evidence links where *memory_id* is the conclusion (from), not where it is the
+        evidence (to). Keeping orphan to-links lets TrustResolver detect missing evidence directly
+        from the drawer index rather than relying on the event log. Returns how many dropped."""
         with _locked_dir(self.dir, RELATIONS_FILE):
             links = self.links()
-            kept = [lk for lk in links if memory_id not in (lk["from"], lk["to"])]
+            kept = [lk for lk in links if lk["from"] != memory_id]
             if len(kept) != len(links):
                 self._write(kept)
             return len(links) - len(kept)
@@ -344,8 +353,6 @@ def explain(chateau, memory_id: str, query: Optional[str] = None, searcher=None,
         "trust": resolver.resolve(drawer.id),
         "concerns": _concerns(memory, evidence, claim),
     }
-    for gone in resolver.deleted_evidence(drawer.id):
-        result["concerns"].append(f"evidence {gone[:8]} was deleted; check whether this still holds")
     if basis["laundered"]:
         result["concerns"].append("this rests only on inferences that have no evidence of their own")
     elif basis["unsupported"] and evidence:
@@ -403,9 +410,19 @@ def check(chateau, kg=None) -> dict:
                                "unresolved_conflicts": [], "broken_links": [], "kg_conflicts": [],
                                "unreferenced_source_changes": []}
     for lk in rel.links():
-        missing = [m for m in (lk["from"], lk["to"]) if not present(m)]
-        if missing:
-            report["broken_links"].append({**lk, "missing": missing})
+        from_missing = not present(lk["from"])
+        to_missing = not present(lk["to"])
+        if from_missing or (to_missing and lk["kind"] not in EVIDENCE_KINDS):
+            # Genuinely broken: the conclusion is gone, or a non-evidence target is gone.
+            report["broken_links"].append({**lk, "missing": [m for m in (lk["from"], lk["to"]) if not present(m)]})
+            continue
+        if to_missing:
+            # Orphan evidence link: the evidence was deliberately deleted. Report as stale.
+            if lineage.status(lk["from"])["status"] != "superseded":
+                report["stale_support"].append({"memory": _brief(chateau, lineage, lk["from"]),
+                                                "relation": lk["kind"],
+                                                "evidence": {"id": lk["to"], "missing": True},
+                                                "problem": "deleted"})
             continue
         if lineage.status(lk["from"])["status"] == "superseded":
             continue  # history: the old position keeps the evidence it had
@@ -428,10 +445,7 @@ def check(chateau, kg=None) -> dict:
                 "reason": lk.get("reason") or None, "since": lk["at"]})
     with_evidence = {lk["from"] for lk in rel.links()}
     for drawer in chateau.iter_drawers():
-        if lineage.status(drawer.id)["status"] != "superseded":
-            for gone in resolver.deleted_evidence(drawer.id):
-                report["stale_support"].append({"memory": _brief(chateau, lineage, drawer.id), "relation": "based_on",
-                                                "evidence": {"id": gone, "missing": True}, "problem": "deleted"})
+        # Orphan evidence links (deleted targets) are reported in the relation loop above.
         if drawer.source != "inference" and drawer.id not in with_evidence:
             continue  # recorded as given: nothing to follow
         if lineage.status(drawer.id)["status"] == "superseded":
