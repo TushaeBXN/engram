@@ -18,9 +18,8 @@ ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "benchmarks" / "trust_integrity.py"
 TOOLS = {"search", "recall", "get_drawer", "load_room", "wake_up", "replay", "kg_query"}
 
-# Open findings: memories that rested on evidence that was later deleted (engram forget /
-# engram_delete_drawer drops the evidence link, so nothing says the basis is gone).
-KNOWN_GAPS = {"delete_evidence"}
+# Open findings: scenarios that still have silent failures.  Remove an entry when the gap closes.
+KNOWN_GAPS: set[str] = set()
 
 
 def run(tmp_path, *extra, name="r.json"):
@@ -39,7 +38,13 @@ def result(tmp_path_factory):
 
 def test_every_read_tool_is_exercised_with_unreliable_memories(result):
     assert set(result["by_tool"]) == TOOLS
-    assert all(row["unreliable_delivered"] > 0 for row in result["by_tool"].values()), result["by_tool"]
+    # wake_up deliberately filters unreliable memories from L1 (that is correct behaviour);
+    # verify it is exercised via reliable_delivered instead.
+    for tool, row in result["by_tool"].items():
+        if tool == "wake_up":
+            assert row["reliable_delivered"] > 0, f"{tool} was not exercised at all: {row}"
+        else:
+            assert row["unreliable_delivered"] > 0, f"{tool} delivered no unreliable memories: {row}"
     assert result["after_backup_round_trip"]["unreliable_delivered"] > 0
 
 

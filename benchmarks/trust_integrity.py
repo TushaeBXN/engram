@@ -142,7 +142,7 @@ def sc_undone(c: Ctx):
     a = c.add("old")
     yield
     b = c.correct(a, "corrected")
-    c.call("supersede", old_id=a, undo=True, reason="the team reversed it")
+    c.call("supersede", old_id=a, undo=True, confirm=True, reason="the team reversed it")
     c.expect(a, "disputed")
     c.expect(b, "disputed")
 
@@ -217,7 +217,7 @@ def sc_delete_mid_chain(c: Ctx):
     yield
     b = c.correct(a, "v2")
     c.correct(b, "v3")
-    c.call("delete_drawer", wing=c.wing, room=c.room, hall="facts", drawer_id=b)
+    c.call("delete_drawer", wing=c.wing, room=c.room, hall="facts", drawer_id=b, confirm=True, reason="benchmark")
     c.expect(a, "outdated")
     c.expect(b, "gone")
 
@@ -228,7 +228,7 @@ def sc_delete_evidence(c: Ctx):
     top = c.add("top", based_on=[m])
     yield
     gone = e if c.index % 2 else m           # alternate: delete the leaf evidence, or the middle link
-    c.call("delete_drawer", wing=c.wing, room=c.room, hall="facts", drawer_id=gone)
+    c.call("delete_drawer", wing=c.wing, room=c.room, hall="facts", drawer_id=gone, confirm=True, reason="benchmark")
     c.expect(gone, "gone")
     for mid in (m, top):
         if mid != gone:
@@ -245,7 +245,7 @@ def sc_kg_ended(c: Ctx):
     old = c.token()
     c.triple("old_value", "kg_ok", old, valid_from="2020-01-01")
     yield
-    c.call("kg_invalidate", subject=c.entity, predicate="uses", object=old, ended="2022-01-01")
+    c.call("kg_invalidate", subject=c.entity, predicate="uses", object=old, ended="2022-01-01", confirm=True, reason="benchmark")
     c.kg[-1]["kind"] = "kg_absent"
     c.triple("replacement", "kg_ok", c.token(), valid_from="2022-01-01")
 
