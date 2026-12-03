@@ -173,7 +173,13 @@ def link_memories(chateau, memory_id: str, kind: str, target_id: str, reason: st
     if kind in EVIDENCE_KINDS:
         rel = Relations(chateau.path)
         if undo:
-            return {**out, "removed": rel.remove(kind, a.id, b.id)}
+            from engram.lineage import record_event
+            link = next((lk for lk in rel.links() if (lk["kind"], lk["from"], lk["to"]) == (kind, a.id, b.id)), None)
+            removed = rel.remove(kind, a.id, b.id)
+            if removed:
+                record_event(chateau.path, "unlinked", [a.id, b.id], relation=kind, reason=reason, by=by,
+                             linked={k: link.get(k) for k in ("at", "reason", "by")} if link else None)
+            return {**out, "removed": removed}
         link, created = rel.add(kind, a.id, b.id, reason=reason, by=by)
     elif kind == "contradicts":
         if undo:
@@ -223,13 +229,14 @@ def set_source(chateau, memory_id: str, kind: str, ref: str = "", by: str = "") 
         raise LineageError(f"say where it came from: one of {', '.join(SOURCE_KINDS)}")
     check_source(kind)
     drawer = _resolve(chateau, memory_id)
-    before = drawer.source or ""
+    before, before_ref = drawer.source or "", drawer.source_ref or ""
     changed = (drawer.source, drawer.source_ref) != (kind, ref or drawer.source_ref)
     drawer.source, drawer.source_ref = kind, ref or drawer.source_ref
     if changed:
         chateau.save_drawer(drawer)
-        record_event(chateau.path, "source_changed", [drawer.id], **{"from": before or None, "to": kind,
-                                                                      "ref": ref, "by": by})
+        record_event(chateau.path, "source_changed", [drawer.id], **{
+            "from": before or None, "to": kind, "ref": ref,
+            "from_ref": before_ref if ref and before_ref != ref else None, "by": by})
     return {"memory": _summary(drawer), "source": kind, "source_ref": drawer.source_ref, "changed": changed}
 
 

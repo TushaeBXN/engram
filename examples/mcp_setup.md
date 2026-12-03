@@ -34,12 +34,12 @@ Add to `claude_desktop_config.json` (macOS: `~/Library/Application Support/Claud
 | `engram_decompress` | ES decompress text |
 | `engram_kg_query` | KG entity lookup |
 | `engram_kg_add` | Add KG triple |
-| `engram_kg_invalidate` | Invalidate KG triple |
+| `engram_kg_invalidate` | Invalidate KG triple (preview unless `confirm: true` + `reason`) |
 | `engram_kg_timeline` | Chronological entity timeline |
 | `engram_list_wings` | List all wings |
 | `engram_list_rooms` | List rooms in a wing |
 | `engram_get_drawer` | Fetch a specific drawer |
-| `engram_delete_drawer` | Delete a drawer |
+| `engram_delete_drawer` | Delete a drawer (preview unless `confirm: true` + `reason`) |
 | `engram_create_wing` | Create a new wing |
 | `engram_create_room` | Create a new room |
 | `engram_diary_write` | Write agent diary entry |

@@ -173,16 +173,21 @@ class KnowledgeGraph:
         Returns the number of rows updated.
         """
         ts = check_time("ended", ended) or datetime.now(timezone.utc).isoformat()
-        end = _instant(ts)
-        rows = self._conn.execute(
-            "SELECT id, valid_until FROM triples WHERE subject = ? AND predicate = ? AND object = ?",
-            (subject, predicate, obj),
-        ).fetchall()
-        ids = [r["id"] for r in rows if not r["valid_until"]
-               or ((_instant(r["valid_until"]) > end) if _instant(r["valid_until"]) else r["valid_until"] > ts)]
+        ids = [t["id"] for t in self.would_invalidate(subject, predicate, obj, ended=ts)]
         self._conn.executemany("UPDATE triples SET valid_until = ? WHERE id = ?", [(ts, i) for i in ids])
         self._conn.commit()
         return len(ids)
+
+    def would_invalidate(self, subject: str, predicate: str, obj: str, ended: Optional[str] = None) -> list[dict]:
+        """The triples :meth:`invalidate` would end (as dicts, ``valid_until`` as it is now). Changes nothing."""
+        ts = check_time("ended", ended) or datetime.now(timezone.utc).isoformat()
+        end = _instant(ts)
+        rows = self._conn.execute(
+            "SELECT * FROM triples WHERE subject = ? AND predicate = ? AND object = ?",
+            (subject, predicate, obj),
+        ).fetchall()
+        return [dict(r) for r in rows if not r["valid_until"]
+                or ((_instant(r["valid_until"]) > end) if _instant(r["valid_until"]) else r["valid_until"] > ts)]
 
     def delete_by_id(self, triple_id: int) -> bool:
         cur = self._conn.execute("DELETE FROM triples WHERE id = ?", (triple_id,))

@@ -332,11 +332,13 @@ def cmd_kg_invalidate(
     predicate: str = typer.Argument(...),
     obj: str = typer.Argument(...),
     ended: Optional[str] = typer.Option(None, "--ended"),
+    reason: str = typer.Option("", "--reason", help="Why it ended (kept in the event log)."),
 ):
-    """Mark a triple as no longer valid."""
+    """Mark a triple as no longer valid. The change is logged."""
+    from engram.guard import invalidate_logged
     kg = _kg()
     try:
-        count = kg.invalidate(subject, predicate, obj, ended=ended)
+        count = invalidate_logged(kg, _palace().path, subject, predicate, obj, ended=ended, reason=reason, by="cli")
     except ValueError as exc:
         console.print(f"[red]Error:[/red] {exc}")
         raise typer.Exit(1)
@@ -477,6 +479,52 @@ def _lineage_call(fn, *args, **kwargs):
         raise typer.Exit(1)
 
 
+@app.command("add")
+def cmd_add(
+    content: str = typer.Argument(..., help="The memory to save."),
+    wing: str = typer.Option("default", "--wing", "-w", help="Wing to store it in."),
+    room: str = typer.Option("general", "--room", "-r", help="Room to store it in."),
+    hall: str = typer.Option("facts", "--hall", help="facts, events, discoveries, preferences or advice."),
+    pinned: bool = typer.Option(False, "--pin", help="Pin it (always included in context)."),
+    supersedes: Optional[str] = typer.Option(None, "--supersedes", help="ID of a memory this one replaces."),
+    reason: str = typer.Option("", "--reason", help="Why it replaces it (with --supersedes)."),
+    source: str = typer.Option("", "--source", help="user, primary, secondary, tool or inference."),
+    source_ref: str = typer.Option("", "--ref", help="Citation or URL it came from."),
+    based_on: Optional[list[str]] = typer.Option(None, "--based-on", help="ID of a memory that is evidence "
+                                                 "for this one (repeatable)."),
+    as_json: bool = typer.Option(False, "--json", help="Print the result as JSON."),
+):
+    """Save a memory, and list stored memories that make a competing claim (nothing is linked)."""
+    from rich.markup import escape
+
+    from engram.lineage import add_memory
+    out = _lineage_call(add_memory, _palace(), _backend(), content, wing=wing, room=room, hall=hall,
+                        pinned=pinned, supersedes=supersedes, reason=reason, source=source,
+                        source_ref=source_ref, based_on=based_on, by="cli")
+    if as_json:
+        print(json.dumps(out, indent=2, default=str))
+        return
+    new = short_id(out["id"])
+    console.print(f"[green]✓[/green] Saved {new} in {escape(wing)}/{escape(room)}."
+                  + (f" It replaces {short_id(out['supersedes']['old'])}." if out.get("supersedes") else ""))
+    conflicts = out["possible_conflicts"]
+    if not conflicts:
+        return
+    console.print(f"\n[yellow]{_n(len(conflicts), 'possible conflict')}[/yellow] with stored memories. "
+                  "Nothing is linked; you decide.")
+    commands = {"correct": "engram supersede {old} {new}", "dispute": "engram link {new} contradicts {old}",
+                "unrelated": "nothing to do"}
+    for c in conflicts:
+        old = short_id(c["id"])
+        console.print(f"  [bold]{old}[/bold] {escape(c['kind'].replace('_', ' '))}: {escape(c['why'])}",
+                      highlight=False)
+        console.print(f"    stored: {escape(c['existing_claim'])}", highlight=False)
+        for action in ("correct", "dispute", "unrelated"):
+            mark = "→" if action == c["suggested_action"] else " "
+            label = f"{action} (suggested)" if mark == "→" else action
+            console.print(f"    {mark} {label:<21} {commands[action].format(old=old, new=new)}", highlight=False)
+
+
 @app.command("correct")
 def cmd_correct(
     memory_id: str = typer.Argument(..., help="ID (or the first 8+ characters) of the outdated memory."),
@@ -588,6 +636,8 @@ def _describe_event(event: dict) -> str:
         text = f"source of {ids[0]} changed from {event.get('from') or 'none'} to {event.get('to')}"
         if event.get("ref"):
             text += f" ({event['ref']})"
+    elif kind == "unlinked" and len(ids) == 2:
+        text = f"{ids[0]} {event.get('relation', 'link')} {ids[1]} removed"
     elif kind == "forgotten" and ids:
         text = f"{ids[0]} deleted"
         if event.get("now_replaced_by"):
@@ -611,6 +661,7 @@ def _describe_event(event: dict) -> str:
 def cmd_forget(
     memory_id: str = typer.Argument(..., help="ID (or first 8+ characters) of the memory to delete."),
     yes: bool = typer.Option(False, "--yes", help="Actually delete it. Without this, only show what would happen."),
+    reason: str = typer.Option("", "--reason", help="Why (kept in the event log; the text is not)."),
 ):
     """Delete a memory for good, and clean every correction and evidence link that pointed at it."""
     from rich.markup import escape
@@ -637,7 +688,7 @@ def cmd_forget(
         console.print("\n[dim]Nothing was deleted. Add --yes to delete it. It can't be undone, and earlier "
                       "exports still contain it.[/dim]")
         return
-    _lineage_call(forget, palace, _backend(), memory_id, by="cli")
+    _lineage_call(forget, palace, _backend(), memory_id, by="cli", reason=reason)
     console.print(f"[green]✓[/green] Forgot {short_id(m['id'])}.")
 
 

@@ -13,6 +13,26 @@ field with `status`, `usable_as_current_fact`, `claim`, `source`, `warnings`
 and, where relevant, `current_id` or `disputed_with`. A memory with no
 recorded source is not flagged.
 
+**Conflicts are caught when a memory is saved.** Before, a contradiction was
+known only if someone marked it. `engram_add_memory` now returns
+`possible_conflicts`: current memories in the same wing that are close in
+meaning *and* make a competing claim about the same subject (a different
+value for the same subject and predicate, a stated change such as "from
+SQLite to PostgreSQL", opposite polarity, or a newer date for the same fact).
+Each comes with its `kind`, both sentences, the two `values`, a `why`, a
+`suggested_action` (`correct`, `dispute` or `unrelated`) and the call for
+each choice. The checks are deterministic word rules in
+`engram/contradiction.py`: no model, no network. Similarity only picks the
+candidates and never makes a conflict on its own, and nothing is linked
+until the agent or the user decides. It shares one search with
+`possible_updates`, which is unchanged. The review also runs when the memory
+is saved with `supersedes` (the replaced memory is left out).
+
+**`engram add`** saves one memory from the command line (wing, room, hall,
+`--pin`, `--supersedes`, `--source`, `--ref`, `--based-on`, `--json`) and
+prints the possible conflicts with the command for each choice. MCP and CLI
+now save through one function, `engram.lineage.add_memory`.
+
 **Nothing built ahead of time repeats a corrected fact.** The wake-up facts
 (L1) and room summaries (L2) were only rebuilt by hand, so after a
 correction they kept serving the old fact. They now rebuild themselves when
@@ -32,6 +52,29 @@ rest.
   A current again. A is now linked to C and stays outdated.
 - When a disputed memory is corrected, the dispute moves to the correction
   instead of vanishing.
+
+**Destructive tools ask first.** An agent could delete a memory, undo a
+correction, remove a dispute or evidence link, or end a knowledge-graph fact
+in one call, and ending a fact or removing an evidence link left no trace.
+Now `engram_delete_drawer`, `engram_supersede` and `engram_link` with
+`undo`, and `engram_kg_invalidate` return a preview of what would change
+(`"preview": true`, `"would": {...}`) and change nothing, unless called with
+`confirm: true` and a `reason` (a confirm without a reason is refused). Every
+change they make is logged in `lineage_events.jsonl`: deletions now always
+(before, only when the memory had links), with the reason, where it was filed
+and what lost it as evidence, but never its text; knowledge-graph
+invalidations (`kg_invalidated`, with each triple's previous end) and removed
+evidence links (`unlinked`) for the first time. A source change also keeps
+the reference it replaced. The CLI gains `--reason` on `engram forget` and
+`engram kg invalidate`.
+
+*Changed in what the tools accept:* these four tools take two new
+parameters, `confirm` and `reason` (`engram_delete_drawer` and
+`engram_kg_invalidate` had no `reason` before). An agent that calls them
+the old way gets a preview instead of the change. To keep one-call deletes for
+such agents, set `"confirm_destructive": false` in `~/.engram/config.json`:
+`confirm` and `reason` become optional, the change is still logged, and
+`confirm: false` still previews.
 
 **Evidence problems are followed all the way down.**
 
