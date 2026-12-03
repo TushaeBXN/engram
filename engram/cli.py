@@ -638,6 +638,8 @@ def _describe_event(event: dict) -> str:
             text += f" ({event['ref']})"
     elif kind == "unlinked" and len(ids) == 2:
         text = f"{ids[0]} {event.get('relation', 'link')} {ids[1]} removed"
+    elif kind == "evidence_deleted" and ids:
+        text = f"evidence {short_id(event.get('deleted', ''))} deleted; {', '.join(ids)} need review"
     elif kind == "forgotten" and ids:
         text = f"{ids[0]} deleted"
         if event.get("now_replaced_by"):

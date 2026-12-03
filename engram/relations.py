@@ -344,6 +344,8 @@ def explain(chateau, memory_id: str, query: Optional[str] = None, searcher=None,
         "trust": resolver.resolve(drawer.id),
         "concerns": _concerns(memory, evidence, claim),
     }
+    for gone in resolver.deleted_evidence(drawer.id):
+        result["concerns"].append(f"evidence {gone[:8]} was deleted; check whether this still holds")
     if basis["laundered"]:
         result["concerns"].append("this rests only on inferences that have no evidence of their own")
     elif basis["unsupported"] and evidence:
@@ -426,6 +428,10 @@ def check(chateau, kg=None) -> dict:
                 "reason": lk.get("reason") or None, "since": lk["at"]})
     with_evidence = {lk["from"] for lk in rel.links()}
     for drawer in chateau.iter_drawers():
+        if lineage.status(drawer.id)["status"] != "superseded":
+            for gone in resolver.deleted_evidence(drawer.id):
+                report["stale_support"].append({"memory": _brief(chateau, lineage, drawer.id), "relation": "based_on",
+                                                "evidence": {"id": gone, "missing": True}, "problem": "deleted"})
         if drawer.source != "inference" and drawer.id not in with_evidence:
             continue  # recorded as given: nothing to follow
         if lineage.status(drawer.id)["status"] == "superseded":
