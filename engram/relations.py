@@ -67,6 +67,7 @@ def validate_relations(links: list[dict], known_ids: Optional[set] = None,
 
     When *allow_orphan_targets* is True, links whose ``to`` is not in *known_ids* are accepted:
     they are intentionally-deleted evidence that TrustResolver reads as a missing drawer.
+    Only pass this flag in the backup-import path; normal writes never need it.
     """
     edges: dict[str, set] = {}
     for link in links:
