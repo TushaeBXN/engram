@@ -3,6 +3,8 @@
 `LongMemEval` and `LoCoMo` ask one question: *does search find the right conversation?*
 They say nothing about whether corrections hold, whether a note handed to a model is
 small and relevant, or whether a crash can lose a memory. `trust_eval.py` checks those.
+`trust_integrity.py` (section 6) asks the sharpest question: **does any read tool ever hand an
+agent an outdated, disputed or unsupported memory as if it were fact?**
 
 ```bash
 python benchmarks/trust_eval.py                          # everything (about 4 minutes)
@@ -144,6 +146,97 @@ more of the work.
 small and too friendly to compare with anything; for real recall numbers use
 `longmemeval_bench.py` and `locomo_bench.py` (see `BENCHMARKS.md`, including the note that
 those scores are not held-out).
+
+### 6. Trust integrity: the Silent Trust Failure Rate
+
+```bash
+python benchmarks/trust_integrity.py                    # about 10 seconds; exit code 1 if any silent failure
+python benchmarks/trust_integrity.py --variants 2       # smaller
+python benchmarks/trust_integrity.py --json results.json
+python benchmarks/trust_integrity.py --break-trust      # sensitivity check (see below)
+python benchmarks/trust_integrity.py --backend chromadb # needs the embedding model cached
+```
+
+**What is counted.** A *silent trust failure* is one delivery of an unreliable memory (outdated,
+disputed, an unsupported inference, resting on evidence that was corrected or deleted, or itself
+deleted) with no label, or with `trust.usable_as_current_fact` true. The **Silent Trust Failure
+Rate (STFR)** is silent failures divided by deliveries of unreliable memories, per read tool and
+overall. The release criterion for 1.12.0 is **0%**. A memory that is not delivered at all is safe
+(a wake-up note leaves unreliable memories out rather than labelling them), so the table also
+shows how many were delivered. A delivery that is labelled with the *wrong* kind of warning is
+counted separately as `mislabelled` (none so far).
+
+**Scenarios** (15, each repeated for 6 topics, 205 memories and 36 knowledge-graph facts per
+run): a correction; chains of 3 to 5 corrections; an undone correction; a dispute; a dispute
+settled by replacing the loser; a dispute where one side is then corrected; an unsupported
+inference; a conclusion resting on evidence that was then corrected 1, 2, 3 and 4 links down;
+evidence that is downgraded to a guess (a conclusion above it becomes an inference); a conclusion
+with sound evidence (control); a deletion in the middle of a correction chain; a deletion of
+evidence a conclusion rested on (the leaf, or the middle link); and three knowledge-graph cases
+(two values active at once, a fact that ended, a fact not yet valid). Each scenario writes down
+the expected truth status of every memory itself, independently of Engram's resolver.
+
+**Reads.** Every memory is read through all seven read tools: `engram_search`, `engram_recall`,
+`engram_get_drawer`, `engram_load_room`, `engram_wake_up` (right after the change, from a note
+built before it, and rebuilt), `engram_replay` (text and JSON) and `engram_kg_query`. JSON results
+are checked for `trust`; text is scanned line by line for each memory's unique marker word and must
+carry the matching label (OUTDATED, DISPUTED, INFERENCE, NEEDS REVIEW) on that line, or on the line
+above it for replay. A quoted earlier version inside a recall line (`before, until ...`) counts as
+history, not as a delivery. Closets are built *before* the changes, so a stale one would show.
+
+**Backup round trip.** The same château is exported, imported into a fresh home folder (new
+index, new knowledge graph), and every memory is read through the same tools again. The
+"after backup" row is that second pass.
+
+**Guards against a vacuous 0%.** Reliable memories are read too: one delivered with a warning is a
+*false warning*, so labelling everything cannot pass (0 of 898 here). And `--break-trust` runs the
+same reads with the trust layer switched off: every tool must then report failures (it reports
+100% on all seven), which shows the detector can see them.
+
+**Reproducible.** Fixed seed (also used for memory IDs), a throwaway `HOME` per worker (Engram reads
+its home from `HOME`, not `ENGRAM_HOME`), the dependency-free `sqlitevec` backend by default,
+network sockets blocked inside the workers, and the versions recorded in the output. The run digest
+is a hash of every outcome (not of IDs or timestamps): two runs with the same seed and code print
+the same digest (checked by `tests/test_trust_integrity.py`, which also runs a small version in the
+suite).
+
+#### Results (Engram 1.11.0, commit 3f6c084, Python 3.12, sqlitevec, seed 20261202)
+
+| Read tool | Unreliable memories delivered | Labelled | Silent | STFR |
+|---|---|---|---|---|
+| search | 260 | 242 | 18 | 6.9% |
+| recall | 95 | 91 | 4 | 4.2% |
+| get_drawer | 260 | 242 | 18 | 6.9% |
+| load_room | 164 | 146 | 18 | 11.0% |
+| wake_up | 27 | 0 | 27 | 100% (of 27) |
+| replay | 520 | 484 | 36 | 6.9% |
+| kg_query | 24 | 24 | 0 | 0% |
+| **Overall** | **1,350** | **1,229** | **121** | **9.0%** |
+
+After a backup round trip alone: 8.3% (56 of 671). Mislabelled: 0. False warnings: 0 of 898.
+
+**The criterion is not met, and all of it is one gap.** 14 of the 15 scenarios, including every
+correction, chain, undo, dispute, inference, corrected-evidence (up to 4 links down), mid-chain
+deletion and knowledge-graph case, have a silent failure rate of **0%** on every tool, before and
+after the backup round trip. The 121 failures all come from one scenario: *a conclusion whose
+evidence was deleted*. `engram forget` / `engram_delete_drawer` removes every evidence link to the
+deleted memory ("they just lose that evidence", see `engram/forget.py`), so the conclusions that
+rested on it come back as ordinary memories, `usable_as_current_fact: true`, with nothing to say
+their basis is gone; only an *inference* with nothing behind it is flagged. A fix has to leave a
+trace (for example, record the deletion in `lineage_events.jsonl` and have `TrustResolver` report
+"evidence deleted" as NEEDS REVIEW). Until then `tests/test_trust_integrity.py` lists the scenario in
+`KNOWN_GAPS`, so the suite stays green and fails the day the gap closes.
+
+The wake-up note's 100% is the same gap: it holds back outdated, disputed and unsupported memories
+(none of its 27 deliveries were of those) but nothing marks a conclusion with deleted evidence.
+
+**What this does not show.** The scenarios and their expected statuses are written by the project's
+author, so they are friendlier than real life; read 0% as "no regression on these cases", not as
+"no failure exists". The check is on what Engram *delivers*, not on what a model does with it.
+Label matching is by keyword in the line, so a label that is present but ignored by an agent is
+not caught. Memories saved with no source, and knowledge-graph facts read with
+`active_only=false` (which show their end dates themselves), are not counted as failures. Only the
+sqlitevec backend is run by default; one chromadb run (1 topic) gave the same pattern.
 
 ## What has not been shown
 

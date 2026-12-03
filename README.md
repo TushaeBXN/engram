@@ -297,7 +297,7 @@ Researchers test AI memory with two public benchmarks. Each gives the system lon
 | **[LongMemEval](https://github.com/xiaowu0162/LongMemEval)**: 500 questions, right conversation in the top 5 | **98.8%** |
 | **[LoCoMo](https://github.com/snap-research/locomo)**: 1,986 questions, answer's sessions in the top 10 | **92.1%** |
 
-In plain terms: ask Engram 500 questions about months of chat history, and for 494 of them the right conversation is in its top 5 results. It gets there with a small model that runs on a laptop, no LLM and no API. These tests measure finding the right conversation. They don't measure whether corrections, evidence links or recall notes make an AI more accurate; [benchmarks/trust_eval.py](benchmarks/trust_eval.py) checks those, and the results are listed below.
+In plain terms: ask Engram 500 questions about months of chat history, and for 494 of them the right conversation is in its top 5 results. It gets there with a small model that runs on a laptop, no LLM and no API. These tests measure finding the right conversation. They don't measure whether corrections, evidence links or recall notes make an AI more accurate; [benchmarks/trust_eval.py](benchmarks/trust_eval.py) checks those, and the results are listed below. [benchmarks/trust_integrity.py](benchmarks/TRUST.md) counts how often a read tool delivers an outdated, disputed or unsupported memory without a label (the Silent Trust Failure Rate).
 
 **Does it keep memory trustworthy?** Those tests don't cover corrections, the notes handed to a model, or crashes, so [`benchmarks/trust_eval.py`](benchmarks/TRUST.md) checks them. On its own (author-written, deliberately small) scenarios, in the current version:
 
