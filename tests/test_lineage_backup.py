@@ -203,7 +203,8 @@ def test_mcp_supersede_undo_dispute_and_add_with_supersedes(server):
 
     out = call(server, "engram_supersede", old_id=a["id"], new_id=b["id"], reason="migrated")
     assert out["created"] and call(server, "engram_supersede", old_id=a["id"], new_id=b["id"])["created"] is False
-    assert call(server, "engram_supersede", old_id=a["id"], undo=True)["restored"] is True
+    assert call(server, "engram_supersede", old_id=a["id"], undo=True, confirm=True,
+                reason="migration rolled back")["restored"] is True
 
     c = call(server, "engram_add_memory", content="We are trying CockroachDB.", wing="app", room="db",
              supersedes=a["id"], reason="experiment")

@@ -57,6 +57,13 @@ If `engram_add_memory` returns `possible_updates`, one of those may be what
 you are replacing. If two memories conflict and it is unclear which is
 right, use `engram_dispute`.
 
+Deleting a memory (`engram_delete_drawer`), undoing a correction or removing a
+link (`undo` on `engram_supersede` or `engram_link`) and ending a
+knowledge-graph fact (`engram_kg_invalidate`) first return only a preview.
+Show the user what would change when it matters, then call again with
+`confirm: true` and a `reason`. Prefer `engram_correct` to deleting: deleting
+is for things that should never have been saved.
+
 ## Conclusions and evidence
 
 When you save a conclusion, link it to what it rests on with `based_on`

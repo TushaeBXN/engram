@@ -100,7 +100,7 @@ def test_add_search_get_delete_round_trip(server):
     assert fetched["id"] == added["id"]
 
     assert call(server, "engram_delete_drawer", wing="work", room="auth",
-                hall="events", drawer_id=added["id"])["deleted"] is True
+                hall="events", drawer_id=added["id"], confirm=True, reason="test")["deleted"] is True
     assert call(server, "engram_get_drawer", drawer_id=added["id"]) is None
     assert all(r["id"] != added["id"] for r in call(server, "engram_search", query="OAuth2"))
 
@@ -151,7 +151,7 @@ def test_knowledge_graph_tools(server):
          valid_from="2026-01-01")
     assert [t["object"] for t in call(server, "engram_kg_query", entity="Maya")] == ["auth"]
     assert call(server, "engram_kg_invalidate", subject="Maya", predicate="owns",
-                object="auth")["invalidated"] == 1
+                object="auth", confirm=True, reason="Maya moved teams")["invalidated"] == 1
     assert call(server, "engram_kg_query", entity="Maya") == []
     assert len(call(server, "engram_kg_timeline", entity="Maya")) == 1
 
