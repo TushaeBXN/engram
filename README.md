@@ -157,7 +157,7 @@ Both put `engram` and `engram-mcp` on your PATH without touching your system Pyt
 
 ## Who it's for
 
-**🧑‍💻 Developers using Claude Code.** Engram quietly saves the files Claude touches and the conversations behind them. Months later, *"why is the retry limit 7?"* brings back the actual discussion, not a guess.
+**🧑‍💻 Developers using AI coding tools.** Whether you use Cursor, VS Code, Windsurf, Claude Code, Codex, Gemini CLI, or any MCP-compatible editor, Engram quietly keeps the decisions, context, and conversations behind your code. Months later, *"why is the retry limit 7?"* brings back the actual discussion, not a guess.
 
 **🤖 People building an AI companion or agent.** Give your bot a memory of its own: what it has learned about you, a diary, and a knowledge graph of people and facts (*"Kai works on Orion, since June"*). It all runs offline in a few lines of Python. Engram started life as exactly this, the memory of a personal companion app.
 
