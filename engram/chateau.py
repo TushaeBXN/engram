@@ -338,6 +338,7 @@ class Chateau:
         dest = self._drawer_file(drawer.wing, drawer.room, drawer.hall, drawer.id)
         dest.parent.mkdir(parents=True, exist_ok=True)
         atomic_write_text(dest, json.dumps(drawer.to_dict(), indent=2))
+        self._index_put(drawer.id, dest)
         return dest
 
     def get_drawer(self, wing: str, room: str, hall: str, drawer_id: str) -> Optional[Drawer]:
@@ -389,10 +390,22 @@ class Chateau:
         bad.extend(sorted(self.path.glob("**/.*.tmp")))
         return bad
 
+    def _index_put(self, drawer_id: str, path: Path) -> None:
+        idx = getattr(self, "_drawer_index", None)
+        if idx is None:
+            idx = self._drawer_index = {}
+        idx[drawer_id] = path
+
+    def _index_drop(self, drawer_id: str) -> None:
+        idx = getattr(self, "_drawer_index", None)
+        if idx is not None:
+            idx.pop(drawer_id, None)
+
     def delete_drawer(self, wing: str, room: str, hall: str, drawer_id: str) -> bool:
         p = self._drawer_file(wing, room, hall, drawer_id)
         if p.exists():
             p.unlink()
+            self._index_drop(drawer_id)
             return True
         return False
 
@@ -403,6 +416,7 @@ class Chateau:
         for p in self.path.glob(f"*/*/*/{name}"):
             p.unlink()
             removed += 1
+        self._index_drop(drawer_id)
         return removed
 
     def find_drawer(self, id_or_prefix: str) -> Optional[Drawer]:
@@ -414,6 +428,15 @@ class Chateau:
         key = (id_or_prefix or "").strip()
         if len(key) < 4 or any(c in key for c in "/\\*?[]\0"):
             return None
+        idx = getattr(self, "_drawer_index", None)
+        if idx is not None and key in idx:
+            cached = idx[key]
+            if cached.exists():
+                try:
+                    return Drawer.from_dict(json.loads(cached.read_text()))
+                except (json.JSONDecodeError, TypeError, KeyError):
+                    pass
+            idx.pop(key, None)
         exact = list(self.path.glob(f"*/*/*/{key}.json"))
         matches = exact or list(self.path.glob(f"*/*/*/{key}*.json"))
         ids = {p.stem for p in matches}
@@ -421,18 +444,20 @@ class Chateau:
             raise LookupError(f"'{key}' matches {len(ids)} memories; use more of the ID")
         for p in matches:
             try:
-                return Drawer.from_dict(json.loads(p.read_text()))
+                drawer = Drawer.from_dict(json.loads(p.read_text()))
+                self._index_put(drawer.id, p)
+                return drawer
             except (json.JSONDecodeError, TypeError, KeyError):
                 continue
         return None
 
     def pin_drawer(self, drawer_id: str) -> Optional[Drawer]:
         """Find a drawer by ID anywhere in the château and pin it."""
-        for drawer in self.iter_drawers():
-            if drawer.id == drawer_id:
-                drawer.pinned = True
-                self.save_drawer(drawer)
-                return drawer
+        drawer = self.find_drawer(drawer_id)
+        if drawer is not None and drawer.id == drawer_id:
+            drawer.pinned = True
+            self.save_drawer(drawer)
+            return drawer
         return None
 
     # ------------------------------------------------------------------

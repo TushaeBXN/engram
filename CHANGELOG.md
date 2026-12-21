@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.13.0
+
+- **Compact MCP tool profile (`--profile compact`).** `engram-mcp` now supports `--profile compact` (or `ENGRAM_MCP_PROFILE=compact`) to expose the 10 core memory tools (`engram_recall`, `engram_search`, `engram_add_memory`, `engram_correct`, `engram_wake_up`, `engram_get_drawer`, `engram_why`, `engram_check`, `engram_kg_query`, `engram_status`), cutting MCP tool schema token overhead by ~70% while keeping `--profile full` (all 31 tools) as the default.
+- **`O(1)` drawer ID lookups in `Chateau`.** `Chateau` now maintains an in-memory `drawer_id -> path` index updated on save and delete, making `find_drawer()`, `pin_drawer()`, and `Searcher.get_by_id()` constant-time instead of scanning the château directory tree.
+
 ## 1.12.1
 
 - **Pinned memories keep full recency boost.** Fixed a ranking bug in `Searcher.search()` where pinned drawers received `recency_boost = 0.0`, allowing brand-new unpinned drawers to outrank pinned ones with the same semantic score. Pinned drawers now receive the maximum recency boost (`decay_factor * decay_max_days`).

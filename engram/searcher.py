@@ -199,9 +199,9 @@ class Searcher:
 
     def get_by_id(self, drawer_id: str) -> Optional[Drawer]:
         """Fetch a drawer by ID from the palace."""
-        for drawer in self.palace.iter_drawers():
-            if drawer.id == drawer_id:
-                return drawer
+        drawer = self.palace.find_drawer(drawer_id)
+        if drawer is not None and drawer.id == drawer_id:
+            return drawer
         return None
 
 

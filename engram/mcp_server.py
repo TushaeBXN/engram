@@ -748,6 +748,27 @@ class EngramMCPServer:
         return {"pinned": False, "error": f"Drawer {drawer_id} not found"}
 
 
+COMPACT_TOOL_NAMES: frozenset[str] = frozenset({
+    "engram_recall",
+    "engram_search",
+    "engram_add_memory",
+    "engram_correct",
+    "engram_wake_up",
+    "engram_get_drawer",
+    "engram_why",
+    "engram_check",
+    "engram_kg_query",
+    "engram_status",
+})
+
+
+def tools_for_profile(profile: str = "full") -> list[dict]:
+    """Return the tool list for *profile* ('full' = all 31 tools, 'compact' = 10 core tools)."""
+    if (profile or "full").lower() == "compact":
+        return [t for t in TOOLS if t["name"] in COMPACT_TOOL_NAMES]
+    return TOOLS
+
+
 # ---------------------------------------------------------------------------
 # Main loop
 # ---------------------------------------------------------------------------
@@ -765,7 +786,8 @@ def _handle_message(server: EngramMCPServer, msg: dict) -> dict | None:
         })
 
     if method == "tools/list":
-        return _result(id_, {"tools": TOOLS})
+        profile = getattr(server, "profile", "full")
+        return _result(id_, {"tools": tools_for_profile(profile)})
 
     if method == "tools/call":
         params = msg.get("params", {})
@@ -789,9 +811,22 @@ def _handle_message(server: EngramMCPServer, msg: dict) -> dict | None:
     return None
 
 
-def run_server() -> None:
+def run_server(argv: list[str] | None = None) -> None:
     """Start the MCP server, reading JSON-RPC from stdin."""
+    import argparse
+    import os
+
+    parser = argparse.ArgumentParser(prog="engram-mcp", add_help=True)
+    parser.add_argument(
+        "--profile",
+        choices=("full", "compact"),
+        default=os.environ.get("ENGRAM_MCP_PROFILE", "full").lower(),
+        help="Tool profile: 'full' (all 31 tools) or 'compact' (10 core tools).",
+    )
+    args, _ = parser.parse_known_args(argv)
+
     server = EngramMCPServer()
+    server.profile = args.profile
     for line in sys.stdin:
         line = line.strip()
         if not line:
