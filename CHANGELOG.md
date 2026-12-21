@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.13.2
+
+- **Compatibility with newer `tokenizers` releases.** `CrossEncoder` in `engram/reranker.py` now guards `enable_truncation`/`enable_padding` and handles truncation and padding in `score()` when those methods are absent.
+- **Lint fix.** Fixed import grouping in `engram/recall.py` (`ruff` `I001`).
+
 ## 1.13.1
 
 - **Unified KG conflict detection on save.** `engram_add_memory` now also checks active Knowledge Graph assignment triples via `engram.conflict.detect_text_conflicts()` and returns `kg_conflicts` alongside drawer-level `possible_conflicts` when a new memory contradicts an active KG assignment.

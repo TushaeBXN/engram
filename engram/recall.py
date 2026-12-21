@@ -276,6 +276,7 @@ def _try_daemon_recall(prompt: str, cwd: Optional[str], cfg: dict) -> Optional[s
         return None
     import urllib.error
     import urllib.request
+
     from engram import config
 
     port = int(_cfg_value(cfg, "server_port", 7742))

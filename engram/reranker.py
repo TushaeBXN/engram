@@ -102,9 +102,12 @@ class CrossEncoder:
             from tokenizers import Tokenizer
         except ImportError as exc:
             raise RerankerUnavailable(f"reranking needs onnxruntime and tokenizers ({exc})") from exc
+        self._max_length = max_length
         self._tokenizer = Tokenizer.from_file(str(model_dir / "tokenizer.json"))
-        self._tokenizer.enable_truncation(max_length=max_length)
-        self._tokenizer.enable_padding()
+        if hasattr(self._tokenizer, "enable_truncation"):
+            self._tokenizer.enable_truncation(max_length=max_length)
+        if hasattr(self._tokenizer, "enable_padding"):
+            self._tokenizer.enable_padding()
         options = ort.SessionOptions()
         if threads:
             options.intra_op_num_threads = threads
@@ -118,10 +121,15 @@ class CrossEncoder:
         scores: list[float] = []
         for start in range(0, len(texts), batch_size):
             batch = self._tokenizer.encode_batch([(query, t) for t in texts[start:start + batch_size]])
+            ids_list = [e.ids[:self._max_length] for e in batch]
+            mask_list = [e.attention_mask[:self._max_length] for e in batch]
+            type_list = [e.type_ids[:self._max_length] for e in batch]
+            width = max((len(x) for x in ids_list), default=0)
+            pad = lambda rows: [r + [0] * (width - len(r)) for r in rows]  # noqa: E731
             feed = {
-                "input_ids": np.array([e.ids for e in batch], dtype=np.int64),
-                "attention_mask": np.array([e.attention_mask for e in batch], dtype=np.int64),
-                "token_type_ids": np.array([e.type_ids for e in batch], dtype=np.int64),
+                "input_ids": np.array(pad(ids_list), dtype=np.int64),
+                "attention_mask": np.array(pad(mask_list), dtype=np.int64),
+                "token_type_ids": np.array(pad(type_list), dtype=np.int64),
             }
             logits = self._session.run(None, {k: v for k, v in feed.items() if k in self._inputs})[0]
             scores.extend(float(x) for x in np.asarray(logits).reshape(len(batch), -1)[:, 0])
