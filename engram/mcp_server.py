@@ -562,10 +562,31 @@ class EngramMCPServer:
     def _tool_engram_add_memory(self, content, wing="default", room="general", hall="facts", pinned=False,
                                 supersedes=None, reason="", source="", source_ref="", based_on=None,
                                 derived_from=None):
+        from engram.conflict import detect_text_conflicts
         from engram.lineage import add_memory
-        return add_memory(self.palace, self.backend, content, wing=wing, room=room, hall=hall, pinned=pinned,
-                          supersedes=supersedes, reason=reason, source=source, source_ref=source_ref,
-                          based_on=based_on, derived_from=derived_from, by="mcp")
+        result = add_memory(self.palace, self.backend, content, wing=wing, room=room, hall=hall, pinned=pinned,
+                            supersedes=supersedes, reason=reason, source=source, source_ref=source_ref,
+                            based_on=based_on, derived_from=derived_from, by="mcp")
+        kg_conflicts = detect_text_conflicts(content, self.kg)
+        if kg_conflicts:
+            result["kg_conflicts"] = [
+                {
+                    "type": c.type,
+                    "description": c.description,
+                    "incoming_text": c.incoming_text,
+                    "stored_triple": (
+                        {
+                            "subject": c.stored_triple.subject,
+                            "predicate": c.stored_triple.predicate,
+                            "object": c.stored_triple.object,
+                        }
+                        if c.stored_triple
+                        else None
+                    ),
+                }
+                for c in kg_conflicts
+            ]
+        return result
 
     @staticmethod
     def _missing(memory_id):

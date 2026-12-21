@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.13.1
+
+- **Unified KG conflict detection on save.** `engram_add_memory` now also checks active Knowledge Graph assignment triples via `engram.conflict.detect_text_conflicts()` and returns `kg_conflicts` alongside drawer-level `possible_conflicts` when a new memory contradicts an active KG assignment.
+
 ## 1.13.0
 
 - **Compact MCP tool profile (`--profile compact`).** `engram-mcp` now supports `--profile compact` (or `ENGRAM_MCP_PROFILE=compact`) to expose the 10 core memory tools (`engram_recall`, `engram_search`, `engram_add_memory`, `engram_correct`, `engram_wake_up`, `engram_get_drawer`, `engram_why`, `engram_check`, `engram_kg_query`, `engram_status`), cutting MCP tool schema token overhead by ~70% while keeping `--profile full` (all 31 tools) as the default.
