@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.13.3
+
+- **Pin `tokenizers<1.0` for Python < 3.15.** `tokenizers 1.0.0` removed `enable_truncation`, `enable_padding`, and `encode_batch` used by the ONNX cross-encoder reranker; capping `tokenizers<1.0` keeps reranking working until `tokenizers 1.x` migration is complete.
+
 ## 1.13.2
 
 - **Compatibility with newer `tokenizers` releases.** `CrossEncoder` in `engram/reranker.py` now guards `enable_truncation`/`enable_padding` and handles truncation and padding in `score()` when those methods are absent.
