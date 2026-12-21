@@ -141,8 +141,10 @@ class Searcher:
             ts = meta.get("timestamp", "")
             age_days = _age_days(ts)
 
-            if no_decay or pinned:
+            if no_decay:
                 recency_boost = 0.0
+            elif pinned:
+                recency_boost = decay_factor * float(decay_max_days)
             else:
                 recency_boost = decay_factor * max(0.0, float(decay_max_days) - age_days)
 
@@ -232,6 +234,8 @@ def fuse_rankings(results: list[dict], keyword_hits: list[dict], k: int = RRF_K)
                 "temporal_closeness": 0.0, "final_score": 0.0,
                 "pinned": bool(meta.get("pinned", False)),
             }
+        by_id[did]["keyword_match"] = True
+        by_id[did]["keyword_score"] = round(float(hit.get("score", 0.0)), 4)
     for i, did in enumerate(order):
         fused[did] = fused.get(did, 0.0) + 1.0 / (k + i + 1)
     out = sorted(by_id.values(), key=lambda r: fused[r["id"]], reverse=True)

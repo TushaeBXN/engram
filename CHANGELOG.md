@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.12.1
+
+- **Pinned memories keep full recency boost.** Fixed a ranking bug in `Searcher.search()` where pinned drawers received `recency_boost = 0.0`, allowing brand-new unpinned drawers to outrank pinned ones with the same semantic score. Pinned drawers now receive the maximum recency boost (`decay_factor * decay_max_days`).
+- **Exact keyword matches survive auto-recall.** `fuse_rankings()` now marks FTS5 keyword hits with `keyword_match` and `keyword_score`, and `engram.recall.select()` accepts hits that clear the relevance bar via either semantic or keyword score so exact identifiers (e.g. ticket numbers) are not dropped.
+- **Faster `SqliteVecBackend` search.** Vectorized cosine similarity with NumPy when installed, with automatic fallback to pure Python when NumPy is unavailable.
+- **Fast daemon path for auto-recall hooks.** `engram.recall.recall()` now checks for a running local `engram serve` instance (with a 400 ms timeout and automatic token auth) before falling back to in-process search, avoiding cold-start latency when the daemon is up. Disable with `recall_use_daemon: false`.
+
 ## 1.12.0
 
 **Every memory now arrives with its truth status.** Before, search labelled

@@ -115,10 +115,13 @@ def test_pinned_bypasses_decay(searcher, mock_backend):
     old_ts = (datetime.now(timezone.utc) - timedelta(days=100)).isoformat()
     mock_backend.search.return_value = [
         {"id": "1", "text": "pinned content", "metadata": {"timestamp": old_ts, "pinned": True}, "score": 0.7},
+        {"id": "2", "text": "old unpinned", "metadata": {"timestamp": old_ts, "pinned": False}, "score": 0.7},
     ]
-    results = searcher.search("query", n=1)
+    results = searcher.search("query", n=2)
+    assert results[0]["id"] == "1"
     assert results[0]["pinned"] is True
-    assert results[0]["recency_boost"] == 0.0
+    assert results[0]["recency_boost"] == pytest.approx(0.005 * 90)
+    assert results[0]["final_score"] > results[1]["final_score"]
 
 
 # ---------------------------------------------------------------------------

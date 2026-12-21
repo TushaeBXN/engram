@@ -161,7 +161,15 @@ def select(results: list[dict], cfg: dict, seen: set = frozenset(),
             return min(min_rel, pref_rel) if meta.get("hall") == "preferences" else min_rel
         return other_rel
 
-    relevant = {r["id"] for r in results if r.get("semantic_score", 0.0) >= bar(r)}
+    def _is_relevant(r: dict) -> bool:
+        threshold = bar(r)
+        if r.get("semantic_score", 0.0) >= threshold:
+            return True
+        if r.get("keyword_match") and r.get("keyword_score", 0.0) >= threshold:
+            return True
+        return False
+
+    relevant = {r["id"] for r in results if _is_relevant(r)}
     picked = []
     for r in results:
         meta = r.get("metadata") or {}
@@ -259,6 +267,46 @@ def format_note(picked: list[dict], palace=None) -> str:
     return "\n".join([header] + lines)
 
 
+def _try_daemon_recall(prompt: str, cwd: Optional[str], cfg: dict) -> Optional[str]:
+    """If ``engram serve`` is already running locally, use it to avoid cold-start latency.
+
+    Returns the formatted note (possibly '') on success, or None to fall back in-process.
+    """
+    if not _cfg_value(cfg, "recall_use_daemon", True):
+        return None
+    import urllib.error
+    import urllib.request
+    from engram import config
+
+    port = int(_cfg_value(cfg, "server_port", 7742))
+    url = f"http://127.0.0.1:{port}/v1/tools/engram_recall"
+    body = json.dumps({"message": prompt[:2000], **({"cwd": cwd} if cwd else {})}).encode()
+    headers = {"Content-Type": "application/json"}
+    token_path = config.ENGRAM_DIR / "server" / "token"
+    if token_path.exists():
+        try:
+            tok = token_path.read_text().strip()
+            if tok:
+                headers["Authorization"] = f"Bearer {tok}"
+        except OSError:
+            pass
+    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=0.4) as resp:
+            if resp.status != 200:
+                return None
+            data = json.loads(resp.read().decode())
+            if isinstance(data, dict) and isinstance(data.get("note"), str):
+                return data["note"]
+            if isinstance(data, dict) and isinstance(data.get("result"), dict):
+                note = data["result"].get("note")
+                if isinstance(note, str):
+                    return note
+    except (OSError, urllib.error.URLError, ValueError):
+        return None
+    return None
+
+
 def recall(prompt: str, session_id: str = "", searcher=None, cfg: Optional[dict] = None,
            remember: bool = True, cwd: Optional[str] = None) -> str:
     """The note to add for *prompt* ('' when nothing relevant)."""
@@ -271,6 +319,9 @@ def recall(prompt: str, session_id: str = "", searcher=None, cfg: Optional[dict]
     if not _cfg_value(cfg, "recall", True):
         return ""
     if searcher is None:
+        daemon_note = _try_daemon_recall(prompt, cwd, cfg)
+        if daemon_note is not None:
+            return daemon_note
         from engram.backends import backend_from_config
         from engram.chateau import Chateau
         from engram.searcher import Searcher

@@ -119,17 +119,21 @@ class SqliteVecBackend(VectorBackend):
             "SELECT id, text, metadata, embedding FROM engram_entries"
         ).fetchall()
 
-        scored = []
+        filtered = []
         for row in rows:
             meta = json.loads(row["metadata"])
             if where and not all(meta.get(k) == v for k, v in where.items()):
                 continue
-            dvec = self._unpack(row["embedding"])
-            score = _cosine(qvec, dvec)
-            scored.append(
-                {"id": row["id"], "text": row["text"], "metadata": meta, "score": score}
-            )
+            filtered.append((row["id"], row["text"], meta, row["embedding"]))
 
+        if not filtered:
+            return []
+
+        scores = _batch_cosine(qvec, [item[3] for item in filtered])
+        scored = [
+            {"id": rid, "text": text, "metadata": meta, "score": score}
+            for (rid, text, meta, _), score in zip(filtered, scores)
+        ]
         scored.sort(key=lambda x: x["score"], reverse=True)
         return scored[:n]
 
@@ -186,6 +190,24 @@ def _cosine(a: list[float], b: list[float]) -> float:
     na = math.sqrt(sum(x * x for x in a)) + 1e-9
     nb = math.sqrt(sum(x * x for x in b)) + 1e-9
     return dot / (na * nb)
+
+
+def _batch_cosine(qvec: list[float], blobs: list[bytes]) -> list[float]:
+    """Vectorized cosine similarity using numpy when available, else pure Python."""
+    try:
+        import numpy as np  # type: ignore
+
+        q = np.asarray(qvec, dtype=np.float32)
+        qn = float(np.linalg.norm(q)) + 1e-9
+        dim = q.shape[0]
+        mat = np.frombuffer(b"".join(blobs), dtype=np.float32).reshape(len(blobs), dim)
+        norms = np.linalg.norm(mat, axis=1) + 1e-9
+        return ((mat @ q) / (norms * qn)).tolist()
+    except Exception:
+        return [
+            _cosine(qvec, list(struct.unpack(f"{len(b) // 4}f", b)))
+            for b in blobs
+        ]
 
 
 if __name__ == "__main__":
